@@ -162,7 +162,10 @@ def _check_changes():
     ("paths", "expected"),
     [
         ([], []),
-        (["openai4s/storage/metadata.py"], ["pre-commit", "pytest", "release-artifacts"]),
+        (
+            ["openai4s/storage/metadata.py"],
+            ["pre-commit", "pytest", "release-artifacts"],
+        ),
         (["tests/test_kernel.py"], ["pre-commit", "pytest"]),
         (
             ["openai4s/server/gateway.py"],
@@ -174,9 +177,15 @@ def _check_changes():
                 "release-artifacts",
             ],
         ),
-        (["openai4s/host_dispatch.py"], ["pre-commit", "pytest", "harness-pr", "release-artifacts"]),
+        (
+            ["openai4s/host_dispatch.py"],
+            ["pre-commit", "pytest", "harness-pr", "release-artifacts"],
+        ),
         (["harness/scenarios/x.json"], ["pre-commit", "pytest", "harness-pr"]),
-        (["frontend/src/app.tsx"], ["pre-commit", "pytest", "frontend", "release-artifacts"]),
+        (
+            ["frontend/src/app.tsx"],
+            ["pre-commit", "pytest", "frontend", "release-artifacts"],
+        ),
         (["pyproject.toml"], ["pre-commit", "pytest", "release-artifacts"]),
         (["skills/x/SKILL.md"], ["pre-commit", "pytest", "release-artifacts"]),
         (
@@ -200,7 +209,10 @@ def _check_changes():
             ],
         ),
         (["openai4s/kernel/r_worker.R"], ["pre-commit", "pytest", "release-artifacts"]),
-        (["openai4s/compute/templates/job.tmpl"], ["pre-commit", "pytest", "release-artifacts"]),
+        (
+            ["openai4s/compute/templates/job.tmpl"],
+            ["pre-commit", "pytest", "release-artifacts"],
+        ),
         (
             ["openai4s/server/webui/vendor/renderer.js"],
             [
