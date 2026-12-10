@@ -1141,12 +1141,16 @@ def test_ws_truncated_nested_event_keeps_its_sequence_for_fresh_replay():
     conn = Conn()
     hub.add(conn)
     hub.subscribe(root, conn, 0)
-    assert any(
-        event.get("type") == "step"
-        and event.get("seq") == 2
-        and event.get("resume_truncated") is True
-        for event in conn.sent
-    )
+    begin = next(event for event in conn.sent if event.get("type") == "replay_begin")
+    assert begin["gap"] is True
+    assert not any(event.get("type") == "step" for event in conn.sent)
+
+    cursor = Conn()
+    hub.add(cursor)
+    hub.subscribe(root, cursor, 1, hub.epoch)
+    begin = next(event for event in cursor.sent if event.get("type") == "replay_begin")
+    assert begin["gap"] is True
+    assert not any(event.get("type") == "step" for event in cursor.sent)
 
 
 def test_ws_resume_trim_preserves_active_cell_start_before_tail_chunks():

@@ -2242,6 +2242,11 @@ class WSHub:
         resuming from a hole it cannot see.
         """
         selected = [e for e in events if int(e.get("seq") or 0) > since_seq]
+        # A truncated placeholder is deliberately not rendered: its nested
+        # payload is incomplete, so a step card built from it would be wrong.
+        # Declare a gap instead and let the client refetch durable REST state.
+        truncated = any(event.get("resume_truncated") for event in selected)
+        selected = [event for event in selected if not event.get("resume_truncated")]
         first = int(selected[0].get("seq") or 0) if selected else since_seq
         last = int(selected[-1].get("seq") or 0) if selected else since_seq
         current = int(self._seq.get(root_frame_id, 0))
@@ -2268,6 +2273,9 @@ class WSHub:
                 # be newer than the cursor+1 the client asked for.
                 "gap": bool(
                     forced_gap
+                    # A truncated placeholder cannot be rendered safely; the
+                    # client must recover the full payload from durable state.
+                    or truncated
                     # A resume is complete only when its buffered sequences
                     # cover every number from cursor+1 through the hub's
                     # current counter. Checking only the first item missed an
