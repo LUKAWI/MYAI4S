@@ -598,6 +598,7 @@ _NPM_SECURITY_FLOORS = {
     "vite": "6.4.4",
     "@vitest/mocker": "5.0.3",
     "launch-editor": "2.14.2",
+    "css-what": "8.1.0",
 }
 _NPM_REQUIRED = ("vite", "@vitest/mocker")
 
