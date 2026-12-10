@@ -187,6 +187,20 @@ def _check_changes():
             ["pre-commit", "pytest", "frontend", "release-artifacts"],
         ),
         (["pyproject.toml"], ["pre-commit", "pytest", "release-artifacts"]),
+        (["README.md"], ["pre-commit", "pytest", "release-artifacts"]),
+        (["LICENSE"], ["pre-commit", "pytest", "release-artifacts"]),
+        (["docs/architecture.md"], ["pre-commit", "pytest", "release-artifacts"]),
+        (["scripts/check_changes.py"], ["pre-commit", "pytest", "release-artifacts"]),
+        (
+            [".github/CODE_OF_CONDUCT.md"],
+            ["pre-commit", "pytest", "release-artifacts"],
+        ),
+        ([".github/SECURITY.md"], ["pre-commit", "pytest", "release-artifacts"]),
+        (["frontend/README.md"], ["pre-commit", "pytest", "frontend"]),
+        (
+            ["frontend/package.json"],
+            ["pre-commit", "pytest", "frontend", "release-artifacts"],
+        ),
         (["skills/x/SKILL.md"], ["pre-commit", "pytest", "release-artifacts"]),
         (
             ["openai4s/server/webui/dist/index.html"],
