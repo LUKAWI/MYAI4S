@@ -103,7 +103,20 @@ GATES: tuple[Gate, ...] = (
             "uv build --no-sources --out-dir dist --clear"
             " && uv run python scripts/verify_release_artifacts.py dist",
         ),
-        ("pyproject.toml", "MANIFEST.in", "uv.lock", "skills/", "envs/", "workflows/"),
+        (
+            "pyproject.toml",
+            "MANIFEST.in",
+            "uv.lock",
+            "skills/",
+            "envs/",
+            "workflows/",
+            # Every shipped package and package-data tree is a wheel input.
+            # Frontend source runs before this gate so dist is rebuilt first.
+            "frontend/",
+            "openai4s/",
+            "openai4s_compute_provider/",
+            "openai4s_worker_runtime/",
+        ),
     ),
 )
 
