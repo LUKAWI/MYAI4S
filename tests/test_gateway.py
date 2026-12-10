@@ -1117,6 +1117,38 @@ def test_ws_stray_state_does_not_create_phantom_live_buffer_and_repl_is_bounded(
     assert hub.is_running(root) is False
 
 
+def test_ws_truncated_nested_event_keeps_its_sequence_for_fresh_replay():
+    hub = gateway_mod.WSHub()
+    hub._BUFFER_BYTE_CAP = 1024
+    root = "root-truncated-step"
+    hub.broadcast(root, {"type": "text_reset", "frame_id": root})
+    hub.broadcast(
+        root,
+        {"type": "step", "frame_id": root, "output": {"blob": "x" * 2000}},
+    )
+    truncated = hub._live[root]["events"][-1]
+    assert truncated["resume_truncated"] is True
+    assert truncated["seq"] == 2
+
+    class Conn:
+        def __init__(self):
+            self.subs = set()
+            self.sent = []
+
+        def send_json(self, event):
+            self.sent.append(dict(event))
+
+    conn = Conn()
+    hub.add(conn)
+    hub.subscribe(root, conn, 0)
+    assert any(
+        event.get("type") == "step"
+        and event.get("seq") == 2
+        and event.get("resume_truncated") is True
+        for event in conn.sent
+    )
+
+
 def test_ws_resume_trim_preserves_active_cell_start_before_tail_chunks():
     hub = gateway_mod.WSHub()
     hub._BUFFER_CAP = 6

@@ -1550,6 +1550,7 @@ class WSHub:
         # durable REST projections remain the source for their full payload.
         identity_keys = (
             "type",
+            "seq",
             "frame_id",
             "root_frame_id",
             "producing_cell_id",
