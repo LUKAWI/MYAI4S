@@ -469,6 +469,7 @@ def test_a_queued_item_whose_frozen_profile_died_fails_visibly(runner):
         "https://example.com/\tpath",
         "https://example.com/\npath",
         "https://example.com|evil/v1",
+        "https://example.com<evil>/v1",
     ],
 )
 def test_model_profile_create_rejects_invalid_endpoints(runner, base_url):
@@ -504,6 +505,7 @@ def test_model_profile_create_rejects_invalid_endpoints(runner, base_url):
         "https://example.com/\tpath",
         "https://example.com/\npath",
         "https://example.com|evil/v1",
+        "https://example.com<evil>/v1",
     ],
 )
 def test_model_profile_edit_rejects_invalid_endpoints_without_mutating(
@@ -628,6 +630,39 @@ def test_legacy_revision_endpoint_is_normalized_or_unavailable(runner):
 
     row = set_revision_url("https://example.com:notaport/v1")
     assert service.revision_config(row, 1) is None
+
+
+def test_current_revision_is_validated_before_readiness_activation_and_selection(
+    runner,
+):
+    from openai4s.server.model_profiles import ModelProfileError
+
+    service = _service(runner)
+    created = _profile(
+        runner,
+        name="bad current revision",
+        provider="chatgpt",
+        model="gpt-4o",
+        base_url="https://api.example.com/v1",
+    )
+
+    def corrupt(profiles):
+        for item in profiles:
+            if item["id"] == created["id"]:
+                item["revisions"][0]["base_url"] = "https://example.com:notaport/v1"
+
+    runner.store.mutate_model_profiles(corrupt)
+    row = next(
+        item
+        for item in runner.store.list_model_profiles()
+        if item["id"] == created["id"]
+    )
+    assert service.readiness(row)["state"] == "unsupported"
+    assert service.public_profile(row)["readiness"]["state"] == "unsupported"
+    with pytest.raises(ModelProfileError, match="base_url"):
+        service.activate(created["id"])
+    entries = service.models_payload("")["models"]["default"]
+    assert all(item.get("profile_id") != created["id"] for item in entries)
 
 
 def test_legacy_selector_entries_use_safe_endpoints_and_skip_invalid_rows(runner):

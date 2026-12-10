@@ -170,6 +170,50 @@ def _profiles(runner):
     return service, a, b
 
 
+def test_fallback_without_revisions_uses_the_normalized_endpoint(tmp_path):
+    from types import SimpleNamespace
+
+    from openai4s.server.model_fallback import fallback_config
+
+    cfg = Config(data_dir=tmp_path, llm=LLMConfig(provider="deepseek", api_key="k"))
+    runner = gateway_mod.SessionRunner(cfg, _Hub())
+    try:
+        service = ModelProfileService(
+            runner.store, runner.cfg, providers=lambda: gateway_mod.PROVIDERS
+        )
+        created = service.create(
+            {
+                "name": "legacy fallback",
+                "provider": "chatgpt",
+                "base_url": "https://api.example.com/v1",
+                "model": "gpt-4o",
+                "api_key": "sk-test-key",
+            }
+        )
+
+        def mutate(profiles):
+            for item in profiles:
+                if item["id"] == created["id"]:
+                    item["base_url"] = (
+                        "https://user:secret@api.example.com/v1/?key=hidden"
+                    )
+                    item["revisions"] = []
+
+        runner.store.mutate_model_profiles(mutate)
+        row = next(
+            item
+            for item in runner.store.list_model_profiles()
+            if item["id"] == created["id"]
+        )
+        resolved = fallback_config(runner, SimpleNamespace(root_frame_id="root"), row)
+        assert resolved is not None
+        assert resolved.base_url == "https://api.example.com/v1"
+        assert "secret" not in str(resolved)
+        assert "hidden" not in str(resolved)
+    finally:
+        runner.close()
+
+
 def test_profile_fallback_is_validated(tmp_path):
     cfg = Config(data_dir=tmp_path, llm=LLMConfig(provider="deepseek", api_key="k"))
     runner = gateway_mod.SessionRunner(cfg, _Hub())

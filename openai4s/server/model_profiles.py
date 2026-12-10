@@ -906,7 +906,7 @@ class ModelProfileService:
 
         provider = str(profile.get("provider") or "")
         model = self.effective_model_id(provider, profile.get("model"))
-        base_url = self._base_url(profile.get("base_url")) or None
+        base_url = self.profile_endpoint(profile) or None
         credential = self.credential(profile)
         cfg = LLMConfig(
             provider=provider,
@@ -1107,7 +1107,7 @@ class ModelProfileService:
         """
         provider = str(profile.get("provider") or "").strip().lower()
         try:
-            self._base_url(profile.get("base_url"))
+            endpoint = self.profile_endpoint(profile)
         except ModelProfileError as exc:
             return {
                 "state": "unsupported",
@@ -1172,7 +1172,7 @@ class ModelProfileService:
         ``base_url`` for a team member (`team_policy.hides_instance_endpoint`).
         """
         try:
-            endpoint = self._base_url(profile.get("base_url"))
+            endpoint = self.profile_endpoint(profile)
         except ModelProfileError as exc:
             # Legacy rows may predate validation. Do not let credential or
             # receipt projection re-parse the malformed URL into a 500, and
@@ -1333,7 +1333,7 @@ class ModelProfileService:
             if not profile_id:
                 continue
             try:
-                endpoint = self._base_url(profile.get("base_url"))
+                endpoint = self.profile_endpoint(profile)
             except ModelProfileError:
                 # Legacy malformed rows remain visible in profile management
                 # but are not selectable or pinable.
@@ -1378,6 +1378,10 @@ class ModelProfileService:
         )
         if profile is None:
             return None
+        try:
+            profile_base = self.profile_endpoint(profile)
+        except ModelProfileError:
+            return None
 
         def bare(value: Any) -> str:
             return str(value or "").strip().rstrip("/")
@@ -1385,7 +1389,7 @@ class ModelProfileService:
         live_base = bare(self.store.get_setting("llm_base_url"))
         same = (
             bare(profile.get("provider")).lower() == bare(live_provider).lower()
-            and bare(profile.get("base_url")) == live_base
+            and bare(profile_base) == live_base
             and self.effective_model_id(profile.get("provider"), profile.get("model"))
             == live_model
         )
@@ -1580,9 +1584,30 @@ class ModelProfileService:
             raise ModelProfileError(
                 "base_url must be an absolute http(s) URL with a valid host"
             )
-        if any(char in parts.hostname for char in "%/\\?#"):
+        if any(char in parts.hostname for char in "%/\\?#") or any(
+            char
+            not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._"
+            for char in parts.hostname
+        ):
+            raise ModelProfileError("base_url contains an invalid host")
+        if (
+            ".." in parts.hostname
+            or parts.hostname.startswith("-")
+            or parts.hostname.endswith("-")
+        ):
             raise ModelProfileError("base_url contains an invalid host")
         return text
+
+    def profile_endpoint(self, profile: Mapping[str, Any]) -> str:
+        """Validate both the current row and its current immutable revision."""
+        endpoint = self._base_url(profile.get("base_url"))
+        if profile.get("revisions"):
+            revision = int(profile.get("revision") or 0)
+            if revision and self.revision_config(profile, revision) is None:
+                raise ModelProfileError(
+                    "current model revision has an invalid base_url", 409
+                )
+        return endpoint
 
     def create(self, body: Mapping[str, Any]) -> dict[str, Any]:
         name = str(body.get("name") or "").strip()
@@ -1625,7 +1650,7 @@ class ModelProfileService:
         # Legacy rows may predate write-time endpoint validation. Refuse before
         # copying an invalid URL into the active settings, and use the
         # normalized return so legacy userinfo/query cannot reach live config.
-        endpoint = self._base_url(profile.get("base_url"))
+        endpoint = self.profile_endpoint(profile)
         for field, setting in (
             ("provider", "llm_provider"),
             ("base_url", "llm_base_url"),
@@ -1680,6 +1705,8 @@ class ModelProfileService:
                 if "base_url" in body and body["base_url"] is not None
                 else profile.get("base_url")
             )
+            if not ("base_url" in body and body["base_url"] is not None):
+                self.profile_endpoint(profile)
             profile["base_url"] = endpoint
             provider_changed = bool(
                 protocol is not None
