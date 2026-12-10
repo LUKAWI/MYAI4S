@@ -452,6 +452,68 @@ def test_a_queued_item_whose_frozen_profile_died_fails_visibly(runner):
 # --- three mechanisms that existed, each wired to one call site ------------
 
 
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "file:///tmp/models",
+        "ftp://example.com/v1",
+        "api.example.com/v1",
+        "http://",
+        "https://example.com:99999/v1",
+        "https://example.com:notaport/v1",
+    ],
+)
+def test_model_profile_create_rejects_invalid_endpoints(runner, base_url):
+    from openai4s.server.model_profiles import ModelProfileError
+
+    service = _service(runner)
+    with pytest.raises(ModelProfileError, match="base_url") as failure:
+        service.create(
+            {
+                "name": "invalid endpoint",
+                "provider": "chatgpt",
+                "model": "gpt-4o",
+                "base_url": base_url,
+                "api_key": "sk-test",
+            }
+        )
+    assert failure.value.status_code == 400
+    assert runner.store.list_model_profiles() == []
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "file:///tmp/models",
+        "ftp://example.com/v1",
+        "api.example.com/v1",
+        "https://example.com:99999/v1",
+    ],
+)
+def test_model_profile_edit_rejects_invalid_endpoints_without_mutating(
+    runner, base_url
+):
+    from openai4s.server.model_profiles import ModelProfileError
+
+    service = _service(runner)
+    created = _profile(
+        runner,
+        name="valid",
+        provider="chatgpt",
+        model="gpt-4o",
+        base_url="https://api.example.com/v1",
+    )
+    with pytest.raises(ModelProfileError, match="base_url") as failure:
+        service.edit(created["id"], {"base_url": base_url})
+    assert failure.value.status_code == 400
+    row = next(
+        item
+        for item in runner.store.list_model_profiles()
+        if item["id"] == created["id"]
+    )
+    assert row["base_url"] == "https://api.example.com/v1"
+
+
 def test_an_endpoint_with_credentials_is_never_stored_published_or_sealed(runner):
     """7.2 says secrets do not enter the snapshot. The key obeyed; the URL did not.
 

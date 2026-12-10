@@ -1499,6 +1499,37 @@ class ModelProfileService:
             )
         return protocol
 
+    @staticmethod
+    def _base_url(value: Any) -> str:
+        """Return a normalized absolute HTTP(S) endpoint or an empty default.
+
+        `normalize_endpoint` deliberately preserves unparseable input for
+        callers that validate it themselves. Profile storage is such a caller:
+        persisting `file:///...` or a bare host would create a permanently
+        undispatchable profile and seal it into an immutable revision.
+        """
+        try:
+            text = normalize_endpoint(value)
+        except ValueError as exc:
+            raise ModelProfileError(
+                "base_url must be an absolute http(s) URL with a valid port"
+            ) from exc
+        if not text:
+            return ""
+        try:
+            parts = urlsplit(text)
+            # Accessing port performs the range/type validation urlsplit omits.
+            _ = parts.port
+        except ValueError as exc:
+            raise ModelProfileError(
+                "base_url must be an absolute http(s) URL with a valid port"
+            ) from exc
+        if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+            raise ModelProfileError(
+                "base_url must be an absolute http(s) URL with a valid host"
+            )
+        return text
+
     def create(self, body: Mapping[str, Any]) -> dict[str, Any]:
         name = str(body.get("name") or "").strip()
         if not name:
@@ -1513,7 +1544,7 @@ class ModelProfileService:
             # revision with whatever userinfo or query the user typed in it --
             # 7.2's "secrets do not enter the snapshot", violated through the
             # endpoint rather than the key.
-            "base_url": normalize_endpoint(body.get("base_url")),
+            "base_url": self._base_url(body.get("base_url")),
             "model": str(body.get("model") or "").strip(),
             # The blob records a reference; the key itself goes to the broker.
             "api_key": self._store_key(profile_id, clean_api_key(body.get("api_key"))),
@@ -1588,7 +1619,7 @@ class ModelProfileService:
             for field in ("name", "base_url", "model"):
                 if field in body and body[field] is not None:
                     profile[field] = (
-                        normalize_endpoint(body[field])
+                        self._base_url(body[field])
                         if field == "base_url"
                         else str(body[field]).strip()
                     )
