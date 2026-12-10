@@ -759,6 +759,58 @@ def _dispatcher(cfg, root, instance, factory):
     return dispatcher
 
 
+def test_background_executor_is_built_once_under_concurrent_first_use(
+    tmp_path, monkeypatch
+):
+    from openai4s.host_dispatch import build_dispatcher
+
+    cfg, store = _cfg_store(tmp_path)
+    dispatcher = build_dispatcher(cfg, frame_id=_root(store))
+    dispatcher.durable_background = False
+    original = background_mod.BackgroundExecutor
+    start = threading.Barrier(8)
+    release_constructor = threading.Event()
+    constructed: list[int] = []
+
+    class BlockingExecutor(original):
+        def __init__(self, *args, **kwargs):
+            constructed.append(threading.get_ident())
+            release_constructor.wait(5)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(background_mod, "BackgroundExecutor", BlockingExecutor)
+    results: list[BackgroundExecutor] = []
+    guard = threading.Lock()
+
+    def build() -> None:
+        start.wait(5)
+        executor = dispatcher._bg()
+        with guard:
+            results.append(executor)
+
+    threads = [threading.Thread(target=build) for _ in range(8)]
+    try:
+        for thread in threads:
+            thread.start()
+        # Let every caller enter the lazy-construction path before the first
+        # constructor is allowed to finish. The fixed path admits one caller;
+        # the old check-then-build path admits all eight.
+        threading.Event().wait(0.1)
+        release_constructor.set()
+        for thread in threads:
+            thread.join(5)
+        assert all(not thread.is_alive() for thread in threads)
+        assert len(constructed) == 1
+        assert len(results) == 8
+        assert len({id(executor) for executor in results}) == 1
+        assert dispatcher._bg_executor is results[0]
+    finally:
+        release_constructor.set()
+        if dispatcher._bg_executor is not None:
+            dispatcher._bg_executor.shutdown(timeout_per_job=0.1)
+        store.close()
+
+
 class _OkKernel:
     def __init__(self, chunks=(), result=None, generation=None):
         self.chunks = chunks
