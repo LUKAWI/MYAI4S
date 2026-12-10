@@ -1437,6 +1437,9 @@ class LocalActionExecutor:
     # A running cell's stdout as it arrives (`LiveCellOutput`), set by
     # `openai4s run`. None executes cells exactly as before.
     live_output: LiveCellOutput | None = None
+    # Stop probe for native tool batches. The Web executor already supplies
+    # its own; local/delegated runs must observe the same boundary.
+    cancelled: Callable[[], bool] | None = None
     # G-70: a delegated child's circuit owes one corrective note before the
     # error and malformed rules stop it. False keeps a root run unchanged.
     corrective_grace: bool = False
@@ -1617,6 +1620,7 @@ class LocalActionExecutor:
             outcome = execute_native_batch(
                 batch,
                 invoke,
+                cancelled=self.cancelled or (lambda: False),
                 parallel_policy=lambda call: tool_parallel_policy(
                     call,
                     metadata_resolver=(
@@ -1628,6 +1632,7 @@ class LocalActionExecutor:
             outcome = execute_native_batch(
                 batch,
                 invoke,
+                cancelled=self.cancelled or (lambda: False),
                 validate=lambda name, arguments: tool_validation_error(
                     name, arguments, self.tool_catalog
                 ),

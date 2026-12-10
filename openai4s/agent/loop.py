@@ -1363,6 +1363,11 @@ class Agent:
                         ),
                         generation_recorder=self._generation_recorder,
                         live_output=self.live_output,
+                        cancelled=(
+                            (lambda: bool(self.cancellation.cancelled()))
+                            if self.cancellation is not None
+                            else None
+                        ),
                         corrective_grace=self.delegate_depth > 0,
                     ),
                     context_policy=context_policy,
