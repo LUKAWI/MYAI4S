@@ -1437,12 +1437,13 @@ class LocalActionExecutor:
     # A running cell's stdout as it arrives (`LiveCellOutput`), set by
     # `openai4s run`. None executes cells exactly as before.
     live_output: LiveCellOutput | None = None
-    # Stop probe for native tool batches. The Web executor already supplies
-    # its own; local/delegated runs must observe the same boundary.
-    cancelled: Callable[[], bool] | None = None
     # G-70: a delegated child's circuit owes one corrective note before the
     # error and malformed rules stop it. False keeps a root run unchanged.
     corrective_grace: bool = False
+    # Stop probe for native tool batches. The Web executor already supplies
+    # its own; local/delegated runs must observe the same boundary. Kept after
+    # corrective_grace so existing positional callers do not shift.
+    cancelled: Callable[[], bool] | None = None
     # R1-RUN-10: kernel deaths in a row with no Cell finishing between them
     # (the Web turn's H-1 counter); the limit ends the run as it ends a turn.
     consecutive_kernel_deaths: int = field(default=0, init=False)
