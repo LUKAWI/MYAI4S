@@ -114,6 +114,7 @@ GATES: tuple[Gate, ...] = (
             "workflows/",
             "docs/",
             "scripts/",
+            "tests/",
             ".github/CODE_OF_CONDUCT.md",
             ".github/SECURITY.md",
             # Every shipped package and package-data tree is a wheel input.

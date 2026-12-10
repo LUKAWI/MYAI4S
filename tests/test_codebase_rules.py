@@ -166,7 +166,7 @@ def _check_changes():
             ["openai4s/storage/metadata.py"],
             ["pre-commit", "pytest", "release-artifacts"],
         ),
-        (["tests/test_kernel.py"], ["pre-commit", "pytest"]),
+        (["tests/test_kernel.py"], ["pre-commit", "pytest", "release-artifacts"]),
         (
             ["openai4s/server/gateway.py"],
             [
