@@ -768,23 +768,39 @@ def test_background_executor_is_built_once_under_concurrent_first_use(
     dispatcher = build_dispatcher(cfg, frame_id=_root(store))
     dispatcher.durable_background = False
     original = background_mod.BackgroundExecutor
-    start = threading.Barrier(8)
     release_constructor = threading.Event()
+    condition = threading.Condition()
+    calls_started = 0
     constructed: list[int] = []
 
     class BlockingExecutor(original):
         def __init__(self, *args, **kwargs):
-            constructed.append(threading.get_ident())
+            with condition:
+                constructed.append(threading.get_ident())
+                condition.notify_all()
             release_constructor.wait(5)
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(background_mod, "BackgroundExecutor", BlockingExecutor)
+    # The pre-fix class has no lock. Installing one here lets the negative
+    # control wait for either all eight constructors (old code) or a held
+    # constructor lock (fixed code) without a scheduler-dependent sleep.
+    dispatcher._bg_lock = threading.Lock()
+    original_bg = dispatcher._bg
+
+    def tracked_bg():
+        nonlocal calls_started
+        with condition:
+            calls_started += 1
+            condition.notify_all()
+        return original_bg()
+
+    monkeypatch.setattr(dispatcher, "_bg", tracked_bg)
     results: list[BackgroundExecutor] = []
     guard = threading.Lock()
 
     def build() -> None:
-        start.wait(5)
-        executor = dispatcher._bg()
+        executor = tracked_bg()
         with guard:
             results.append(executor)
 
@@ -792,10 +808,15 @@ def test_background_executor_is_built_once_under_concurrent_first_use(
     try:
         for thread in threads:
             thread.start()
-        # Let every caller enter the lazy-construction path before the first
-        # constructor is allowed to finish. The fixed path admits one caller;
-        # the old check-then-build path admits all eight.
-        threading.Event().wait(0.1)
+        with condition:
+            while calls_started < 8:
+                assert condition.wait(5), "not every caller entered _bg()"
+        # Old code: all eight callers are inside the blocked constructor.
+        # Fixed code: one caller holds _bg_lock and the other seven are queued
+        # behind it. Both states are observed directly; no timing guess is used.
+        with condition:
+            while len(constructed) < 8 and not dispatcher._bg_lock.locked():
+                assert condition.wait(5), "constructor race did not reach a barrier"
         release_constructor.set()
         for thread in threads:
             thread.join(5)
@@ -806,6 +827,8 @@ def test_background_executor_is_built_once_under_concurrent_first_use(
         assert dispatcher._bg_executor is results[0]
     finally:
         release_constructor.set()
+        for thread in threads:
+            thread.join(5)
         if dispatcher._bg_executor is not None:
             dispatcher._bg_executor.shutdown(timeout_per_job=0.1)
         store.close()

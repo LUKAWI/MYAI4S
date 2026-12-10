@@ -4942,7 +4942,9 @@ class HostDispatcher:
 
                 receipts = None
                 if getattr(self, "durable_background", False):
-                    from openai4s.storage.background_execs import BoundBackgroundReceipts
+                    from openai4s.storage.background_execs import (
+                        BoundBackgroundReceipts,
+                    )
 
                     store = get_store(self.cfg.db_path)
                     root = str(self.frame_id or "")
