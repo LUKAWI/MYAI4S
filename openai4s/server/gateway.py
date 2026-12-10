@@ -1964,6 +1964,7 @@ class WSHub:
                 "cancelled",
                 "success",
                 "ready",
+                "blocked_by_guardian",
             ):
                 buf["running"] = False
 
