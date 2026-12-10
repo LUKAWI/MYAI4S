@@ -539,7 +539,7 @@ def test_legacy_invalid_endpoint_is_not_ready_or_activatable(runner):
     def corrupt(profiles):
         for item in profiles:
             if item["id"] == created["id"]:
-                item["base_url"] = "https://exa mple.com/v1"
+                item["base_url"] = "https://example.com:notaport/v1"
 
     runner.store.mutate_model_profiles(corrupt)
     row = next(
@@ -548,10 +548,46 @@ def test_legacy_invalid_endpoint_is_not_ready_or_activatable(runner):
         if item["id"] == created["id"]
     )
     assert service.readiness(row)["state"] == "unsupported"
-    runner.store.set_setting("active_model_profile", "other-profile")
+    projected = service.public_profile(row)
+    assert projected["readiness"]["state"] == "unsupported"
+    assert projected["base_url"] == "<invalid endpoint>"
+    assert projected["has_api_key"] is False
+    runner.store.set_setting("active_model_profile", created["id"])
+    runner.store.set_setting("llm_base_url", "https://active.example/v1")
+    with pytest.raises(ModelProfileError, match="base_url"):
+        service.edit(created["id"], {"name": "renamed"})
+    assert runner.store.get_setting("llm_base_url") == "https://active.example/v1"
+    assert (
+        next(
+            item
+            for item in runner.store.list_model_profiles()
+            if item["id"] == created["id"]
+        )["name"]
+        == "legacy invalid"
+    )
     with pytest.raises(ModelProfileError, match="base_url"):
         service.activate(created["id"])
-    assert runner.store.get_setting("active_model_profile") == "other-profile"
+    assert runner.store.get_setting("llm_base_url") == "https://active.example/v1"
+
+
+def test_legacy_activation_uses_the_normalized_credential_free_endpoint(runner):
+    service = _service(runner)
+    created = _profile(
+        runner,
+        name="legacy credentials",
+        provider="chatgpt",
+        model="gpt-4o",
+        base_url="https://api.example.com/v1",
+    )
+
+    def corrupt(profiles):
+        for item in profiles:
+            if item["id"] == created["id"]:
+                item["base_url"] = "https://user:secret@api.example.com/v1/?key=hidden"
+
+    runner.store.mutate_model_profiles(corrupt)
+    service.activate(created["id"])
+    assert runner.store.get_setting("llm_base_url") == "https://api.example.com/v1"
 
 
 def test_an_endpoint_with_credentials_is_never_stored_published_or_sealed(runner):

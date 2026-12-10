@@ -1171,11 +1171,35 @@ class ModelProfileService:
         credential it can no longer produce. ``hide_endpoint`` blanks
         ``base_url`` for a team member (`team_policy.hides_instance_endpoint`).
         """
+        try:
+            endpoint = self._base_url(profile.get("base_url"))
+        except ModelProfileError as exc:
+            # Legacy rows may predate validation. Do not let credential or
+            # receipt projection re-parse the malformed URL into a 500, and
+            # never echo a raw legacy value that may carry credentials.
+            return {
+                "id": profile.get("id"),
+                "name": profile.get("name") or "",
+                "provider": profile.get("provider") or "",
+                "base_url": "" if hide_endpoint else "<invalid endpoint>",
+                "model": profile.get("model") or "",
+                "has_api_key": False,
+                "credential_source": CREDENTIAL_MISSING,
+                "readiness": {
+                    "state": "unsupported",
+                    "detail": str(exc),
+                    "checked_endpoint": False,
+                },
+                "revision": int(profile.get("revision") or 0) or None,
+                "capability_receipt": None,
+                "effective_capabilities": None,
+                "fallback_profile_id": str(profile.get("fallback_profile_id") or ""),
+            }
         return {
             "id": profile.get("id"),
             "name": profile.get("name") or "",
             "provider": profile.get("provider") or "",
-            "base_url": "" if hide_endpoint else (profile.get("base_url") or ""),
+            "base_url": "" if hide_endpoint else endpoint,
             "model": profile.get("model") or "",
             "has_api_key": bool(self.resolve_key(profile)),
             # Where the credential this profile is dispatched under comes from:
@@ -1587,14 +1611,20 @@ class ModelProfileService:
             # settings and read as a working configuration.
             raise ModelProfileError("profile not found", 404)
         # Legacy rows may predate write-time endpoint validation. Refuse before
-        # copying an invalid URL into the active settings.
-        self._base_url(profile.get("base_url"))
+        # copying an invalid URL into the active settings, and use the
+        # normalized return so legacy userinfo/query cannot reach live config.
+        endpoint = self._base_url(profile.get("base_url"))
         for field, setting in (
             ("provider", "llm_provider"),
             ("base_url", "llm_base_url"),
             ("model", "llm_model"),
         ):
-            self.store.set_setting(setting, str(profile.get(field) or "").strip())
+            value = (
+                endpoint
+                if field == "base_url"
+                else str(profile.get(field) or "").strip()
+            )
+            self.store.set_setting(setting, value)
         # resolve_key, not the raw field: activating must copy the *key* into
         # llm_api_key, not the reference that stands for it.
         self.store.set_secret_setting(
@@ -1630,6 +1660,15 @@ class ModelProfileService:
             )
             if profile is None:
                 return None
+            # Validate before any field/key mutation. Supplying a new valid
+            # base_url may repair a legacy row; omitting it must not let a
+            # rename or key rotation copy an invalid active endpoint.
+            endpoint = self._base_url(
+                body.get("base_url")
+                if "base_url" in body and body["base_url"] is not None
+                else profile.get("base_url")
+            )
+            profile["base_url"] = endpoint
             provider_changed = bool(
                 protocol is not None
                 and protocol != str(profile.get("provider") or "").strip().lower()
@@ -1637,13 +1676,9 @@ class ModelProfileService:
             replacement_key = (
                 clean_api_key(body.get("api_key")) if body.get("api_key") else ""
             )
-            for field in ("name", "base_url", "model"):
+            for field in ("name", "model"):
                 if field in body and body[field] is not None:
-                    profile[field] = (
-                        self._base_url(body[field])
-                        if field == "base_url"
-                        else str(body[field]).strip()
-                    )
+                    profile[field] = str(body[field]).strip()
             if protocol is not None:
                 profile["provider"] = protocol
             if "fallback_profile_id" in body:
@@ -1687,12 +1722,18 @@ class ModelProfileService:
             self._recompute_receipt_evidence(self._receipt_keys_for_profile(profile_id))
         selected_model: str | None = None
         if self.store.get_setting("active_model_profile") == profile["id"]:
+            active_endpoint = self._base_url(profile.get("base_url"))
             for field, setting in (
                 ("provider", "llm_provider"),
                 ("base_url", "llm_base_url"),
                 ("model", "llm_model"),
             ):
-                self.store.set_setting(setting, str(profile.get(field) or ""))
+                value = (
+                    active_endpoint
+                    if field == "base_url"
+                    else str(profile.get(field) or "")
+                )
+                self.store.set_setting(setting, value)
             self.store.set_secret_setting(
                 "llm_api_key", self.resolve_key(profile), scope="llm"
             )
