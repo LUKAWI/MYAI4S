@@ -460,7 +460,12 @@ def test_a_queued_item_whose_frozen_profile_died_fails_visibly(runner):
         "api.example.com/v1",
         "http://",
         "https://example.com:99999/v1",
+        "https://example.com:0/v1",
         "https://example.com:notaport/v1",
+        "https://exa mple.com/v1",
+        "https://example.com/a b",
+        "https://example.com/\x00",
+        "https://example.com/é",
     ],
 )
 def test_model_profile_create_rejects_invalid_endpoints(runner, base_url):
@@ -488,6 +493,11 @@ def test_model_profile_create_rejects_invalid_endpoints(runner, base_url):
         "ftp://example.com/v1",
         "api.example.com/v1",
         "https://example.com:99999/v1",
+        "https://example.com:0/v1",
+        "https://exa mple.com/v1",
+        "https://example.com/a b",
+        "https://example.com/\x00",
+        "https://example.com/é",
     ],
 )
 def test_model_profile_edit_rejects_invalid_endpoints_without_mutating(
@@ -512,6 +522,36 @@ def test_model_profile_edit_rejects_invalid_endpoints_without_mutating(
         if item["id"] == created["id"]
     )
     assert row["base_url"] == "https://api.example.com/v1"
+
+
+def test_legacy_invalid_endpoint_is_not_ready_or_activatable(runner):
+    from openai4s.server.model_profiles import ModelProfileError
+
+    service = _service(runner)
+    created = _profile(
+        runner,
+        name="legacy invalid",
+        provider="chatgpt",
+        model="gpt-4o",
+        base_url="https://api.example.com/v1",
+    )
+
+    def corrupt(profiles):
+        for item in profiles:
+            if item["id"] == created["id"]:
+                item["base_url"] = "https://exa mple.com/v1"
+
+    runner.store.mutate_model_profiles(corrupt)
+    row = next(
+        item
+        for item in runner.store.list_model_profiles()
+        if item["id"] == created["id"]
+    )
+    assert service.readiness(row)["state"] == "unsupported"
+    runner.store.set_setting("active_model_profile", "other-profile")
+    with pytest.raises(ModelProfileError, match="base_url"):
+        service.activate(created["id"])
+    assert runner.store.get_setting("active_model_profile") == "other-profile"
 
 
 def test_an_endpoint_with_credentials_is_never_stored_published_or_sealed(runner):

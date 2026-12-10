@@ -1106,6 +1106,14 @@ class ModelProfileService:
           unsupported  — the protocol is not one the LLM layer dispatches
         """
         provider = str(profile.get("provider") or "").strip().lower()
+        try:
+            self._base_url(profile.get("base_url"))
+        except ModelProfileError as exc:
+            return {
+                "state": "unsupported",
+                "detail": str(exc),
+                "checked_endpoint": False,
+            }
         problems: list[str] = []
         details: list[str] = []
         if provider not in PROFILE_PROTOCOLS:
@@ -1516,10 +1524,18 @@ class ModelProfileService:
             ) from exc
         if not text:
             return ""
+        if any(ord(char) <= 0x20 or ord(char) == 0x7F for char in text):
+            raise ModelProfileError("base_url must not contain whitespace or controls")
+        if any(ord(char) > 0x7F for char in text) or "\\" in text:
+            raise ModelProfileError(
+                "base_url must be an ASCII HTTP(S) URL without backslashes"
+            )
         try:
             parts = urlsplit(text)
             # Accessing port performs the range/type validation urlsplit omits.
             _ = parts.port
+            if parts.port == 0:
+                raise ValueError("port 0 is not connectable")
         except ValueError as exc:
             raise ModelProfileError(
                 "base_url must be an absolute http(s) URL with a valid port"
@@ -1528,6 +1544,8 @@ class ModelProfileService:
             raise ModelProfileError(
                 "base_url must be an absolute http(s) URL with a valid host"
             )
+        if any(char in parts.hostname for char in "%/\\?#"):
+            raise ModelProfileError("base_url contains an invalid host")
         return text
 
     def create(self, body: Mapping[str, Any]) -> dict[str, Any]:
@@ -1568,6 +1586,9 @@ class ModelProfileService:
             # already gone -- activating it would copy an empty key into the live
             # settings and read as a working configuration.
             raise ModelProfileError("profile not found", 404)
+        # Legacy rows may predate write-time endpoint validation. Refuse before
+        # copying an invalid URL into the active settings.
+        self._base_url(profile.get("base_url"))
         for field, setting in (
             ("provider", "llm_provider"),
             ("base_url", "llm_base_url"),
