@@ -2244,9 +2244,11 @@ class WSHub:
         selected = [e for e in events if int(e.get("seq") or 0) > since_seq]
         # A truncated placeholder is deliberately not rendered: its nested
         # payload is incomplete, so a step card built from it would be wrong.
-        # Declare a gap instead and let the client refetch durable REST state.
+        # Keep it in the replay envelope's sequence range, declare a gap, and
+        # let the client refetch durable REST state. Advancing to_seq past the
+        # placeholder prevents a reload/resubscribe loop.
         truncated = any(event.get("resume_truncated") for event in selected)
-        selected = [event for event in selected if not event.get("resume_truncated")]
+        visible = [event for event in selected if not event.get("resume_truncated")]
         first = int(selected[0].get("seq") or 0) if selected else since_seq
         last = int(selected[-1].get("seq") or 0) if selected else since_seq
         current = int(self._seq.get(root_frame_id, 0))
@@ -2298,7 +2300,7 @@ class WSHub:
                 ),
             }
         )
-        for event in selected:
+        for event in visible:
             conn.send_json(event)
         conn.send_json(
             {"type": "replay_end", "root_frame_id": root_frame_id, "to_seq": last}
