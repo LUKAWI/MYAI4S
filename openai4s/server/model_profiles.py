@@ -906,7 +906,7 @@ class ModelProfileService:
 
         provider = str(profile.get("provider") or "")
         model = self.effective_model_id(provider, profile.get("model"))
-        base_url = str(profile.get("base_url") or "") or None
+        base_url = self._base_url(profile.get("base_url")) or None
         credential = self.credential(profile)
         cfg = LLMConfig(
             provider=provider,
@@ -1332,11 +1332,17 @@ class ModelProfileService:
             profile_id = str(profile.get("id") or "").strip()
             if not profile_id:
                 continue
+            try:
+                endpoint = self._base_url(profile.get("base_url"))
+            except ModelProfileError:
+                # Legacy malformed rows remain visible in profile management
+                # but are not selectable or pinable.
+                continue
             model_id = self.effective_model_id(
                 profile.get("provider"), profile.get("model")
             )
             provider = str(profile.get("provider") or "")
-            base_url = "" if hide_endpoint else str(profile.get("base_url") or "")
+            base_url = "" if hide_endpoint else endpoint
             add(
                 profile_id,
                 profile.get("name") or model_id or "profile",
@@ -1347,9 +1353,7 @@ class ModelProfileService:
                 provider=provider,
                 base_url=base_url,
                 source="profile",
-                **self._picker_tags(
-                    provider, model_id, str(profile.get("base_url") or "")
-                ),
+                **self._picker_tags(provider, model_id, endpoint),
                 # The revision a choice of this entry pins now. A session pinned
                 # to an earlier one of the same profile shows the difference
                 # instead of this entry, so choosing it is a change that re-pins.
@@ -1519,7 +1523,14 @@ class ModelProfileService:
         """
         for entry in profile.get("revisions") or []:
             if int(entry.get("revision") or 0) == int(revision):
-                return dict(entry)
+                config = dict(entry)
+                try:
+                    config["base_url"] = cls._base_url(config.get("base_url"))
+                except ModelProfileError:
+                    # A malformed legacy revision is unavailable for binding;
+                    # callers already translate None into the controlled 409.
+                    return None
+                return config
         return None
 
     @staticmethod
@@ -1540,20 +1551,21 @@ class ModelProfileService:
         persisting `file:///...` or a bare host would create a permanently
         undispatchable profile and seal it into an immutable revision.
         """
+        raw = str(value or "").strip()
+        if any(ord(char) <= 0x20 or ord(char) == 0x7F for char in raw):
+            raise ModelProfileError("base_url must not contain whitespace or controls")
+        if any(ord(char) > 0x7F for char in raw) or "\\" in raw or "|" in raw:
+            raise ModelProfileError(
+                "base_url must be an ASCII HTTP(S) URL without backslashes or pipes"
+            )
         try:
-            text = normalize_endpoint(value)
+            text = normalize_endpoint(raw)
         except ValueError as exc:
             raise ModelProfileError(
                 "base_url must be an absolute http(s) URL with a valid port"
             ) from exc
         if not text:
             return ""
-        if any(ord(char) <= 0x20 or ord(char) == 0x7F for char in text):
-            raise ModelProfileError("base_url must not contain whitespace or controls")
-        if any(ord(char) > 0x7F for char in text) or "\\" in text:
-            raise ModelProfileError(
-                "base_url must be an ASCII HTTP(S) URL without backslashes"
-            )
         try:
             parts = urlsplit(text)
             # Accessing port performs the range/type validation urlsplit omits.

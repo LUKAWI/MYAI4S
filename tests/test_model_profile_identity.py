@@ -466,6 +466,9 @@ def test_a_queued_item_whose_frozen_profile_died_fails_visibly(runner):
         "https://example.com/a b",
         "https://example.com/\x00",
         "https://example.com/é",
+        "https://example.com/\tpath",
+        "https://example.com/\npath",
+        "https://example.com|evil/v1",
     ],
 )
 def test_model_profile_create_rejects_invalid_endpoints(runner, base_url):
@@ -498,6 +501,9 @@ def test_model_profile_create_rejects_invalid_endpoints(runner, base_url):
         "https://example.com/a b",
         "https://example.com/\x00",
         "https://example.com/é",
+        "https://example.com/\tpath",
+        "https://example.com/\npath",
+        "https://example.com|evil/v1",
     ],
 )
 def test_model_profile_edit_rejects_invalid_endpoints_without_mutating(
@@ -588,6 +594,70 @@ def test_legacy_activation_uses_the_normalized_credential_free_endpoint(runner):
     runner.store.mutate_model_profiles(corrupt)
     service.activate(created["id"])
     assert runner.store.get_setting("llm_base_url") == "https://api.example.com/v1"
+
+
+def test_legacy_revision_endpoint_is_normalized_or_unavailable(runner):
+    service = _service(runner)
+    created = _profile(
+        runner,
+        name="legacy revision",
+        provider="chatgpt",
+        model="gpt-4o",
+        base_url="https://api.example.com/v1",
+    )
+
+    def set_revision_url(value):
+        def mutate(profiles):
+            for item in profiles:
+                if item["id"] == created["id"]:
+                    item["revisions"][0]["base_url"] = value
+
+        runner.store.mutate_model_profiles(mutate)
+        return next(
+            item
+            for item in runner.store.list_model_profiles()
+            if item["id"] == created["id"]
+        )
+
+    row = set_revision_url("https://user:secret@api.example.com/v1/?key=hidden")
+    recorded = service.revision_config(row, 1)
+    assert recorded is not None
+    assert recorded["base_url"] == "https://api.example.com/v1"
+    assert "secret" not in str(recorded)
+    assert "hidden" not in str(recorded)
+
+    row = set_revision_url("https://example.com:notaport/v1")
+    assert service.revision_config(row, 1) is None
+
+
+def test_legacy_selector_entries_use_safe_endpoints_and_skip_invalid_rows(runner):
+    service = _service(runner)
+    created = _profile(
+        runner,
+        name="legacy selector",
+        provider="chatgpt",
+        model="gpt-4o",
+        base_url="https://api.example.com/v1",
+    )
+
+    def set_url(value):
+        def mutate(profiles):
+            for item in profiles:
+                if item["id"] == created["id"]:
+                    item["base_url"] = value
+
+        runner.store.mutate_model_profiles(mutate)
+
+    set_url("https://user:secret@api.example.com/v1/?key=hidden")
+    entries = service.models_payload("")["models"]["default"]
+    entry = next(item for item in entries if item.get("profile_id") == created["id"])
+    assert entry["base_url"] == "https://api.example.com/v1"
+    assert "secret" not in str(entry)
+    assert "hidden" not in str(entry)
+
+    set_url("https://example.com:notaport/v1")
+    entries = service.models_payload("")["models"]["default"]
+    assert all(item.get("profile_id") != created["id"] for item in entries)
 
 
 def test_an_endpoint_with_credentials_is_never_stored_published_or_sealed(runner):
