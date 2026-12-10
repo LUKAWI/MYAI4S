@@ -1146,6 +1146,10 @@ def test_ws_truncated_nested_event_keeps_its_sequence_for_fresh_replay():
     assert conn.sent[-1]["type"] == "replay_end"
     assert conn.sent[-1]["to_seq"] == 2
     assert not any(event.get("type") == "step" for event in conn.sent)
+    assert any(
+        event.get("type") == "resume_truncated" and event.get("seq") == 2
+        for event in conn.sent
+    )
 
     cursor = Conn()
     hub.add(cursor)
@@ -1155,6 +1159,10 @@ def test_ws_truncated_nested_event_keeps_its_sequence_for_fresh_replay():
     assert cursor.sent[-1]["type"] == "replay_end"
     assert cursor.sent[-1]["to_seq"] == 2
     assert not any(event.get("type") == "step" for event in cursor.sent)
+    assert any(
+        event.get("type") == "resume_truncated" and event.get("seq") == 2
+        for event in cursor.sent
+    )
 
     caught_up = Conn()
     hub.add(caught_up)
