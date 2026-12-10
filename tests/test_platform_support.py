@@ -107,6 +107,19 @@ def test_an_unknown_platform_is_refused_too_and_names_the_supported_set():
 # --------------------------------------------------------------------------
 
 
+def test_transport_import_does_not_require_sigquit(monkeypatch):
+    """Native Windows has no SIGQUIT; importing the fail-closed guard must work."""
+    import importlib
+    import signal
+    import sys
+
+    monkeypatch.delattr(signal, "SIGQUIT", raising=False)
+    sys.modules.pop("openai4s.kernel.transport", None)
+    module = importlib.import_module("openai4s.kernel.transport")
+    assert module._INTERRUPT_SIGNALS
+    assert all(sig is not None for sig in module._INTERRUPT_SIGNALS)
+
+
 def test_the_kernel_refuses_before_it_spawns_a_subprocess(monkeypatch, tmp_path):
     """The load-bearing test. A refusal raised *after* Popen would pass a naive
     "does it raise" check while still having started an unsupported kernel."""

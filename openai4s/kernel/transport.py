@@ -118,7 +118,11 @@ def _reset_inherited_signal_dispositions() -> None:
     signal.signal(signal.SIGQUIT, signal.SIG_DFL)
 
 
-_INTERRUPT_SIGNALS = (signal.SIGINT, signal.SIGQUIT)
+_INTERRUPT_SIGNALS = tuple(
+    sig
+    for sig in (getattr(signal, "SIGINT", None), getattr(signal, "SIGQUIT", None))
+    if sig is not None
+)
 
 
 def _spawn_needs_signal_reset() -> bool:
