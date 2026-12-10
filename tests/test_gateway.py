@@ -1117,6 +1117,30 @@ def test_ws_stray_state_does_not_create_phantom_live_buffer_and_repl_is_bounded(
     assert hub.is_running(root) is False
 
 
+def test_ws_guardian_blocked_frame_closes_the_resume_window():
+    hub = gateway_mod.WSHub()
+    root = "root-guardian-blocked"
+    hub.broadcast(root, {"type": "text_reset", "frame_id": root})
+    hub.broadcast(
+        root,
+        {"type": "frame_update", "frame_id": root, "status": "blocked_by_guardian"},
+    )
+    assert hub.is_running(root) is False
+
+    class Conn:
+        def __init__(self):
+            self.subs = set()
+            self.sent = []
+
+        def send_json(self, event):
+            self.sent.append(dict(event))
+
+    conn = Conn()
+    hub.add(conn)
+    hub.subscribe(root, conn, 0)
+    assert [event["type"] for event in conn.sent] == ["replay_begin", "replay_end"]
+
+
 def test_ws_resume_trim_preserves_active_cell_start_before_tail_chunks():
     hub = gateway_mod.WSHub()
     hub._BUFFER_CAP = 6
