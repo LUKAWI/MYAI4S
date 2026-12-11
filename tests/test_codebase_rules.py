@@ -162,17 +162,89 @@ def _check_changes():
     ("paths", "expected"),
     [
         ([], []),
-        (["openai4s/storage/metadata.py"], ["pre-commit", "pytest"]),
-        (["tests/test_kernel.py"], ["pre-commit", "pytest"]),
+        (
+            ["openai4s/storage/metadata.py"],
+            ["pre-commit", "pytest", "release-artifacts"],
+        ),
+        (["tests/test_kernel.py"], ["pre-commit", "pytest", "release-artifacts"]),
         (
             ["openai4s/server/gateway.py"],
-            ["pre-commit", "pytest", "response-contract", "response-schemas"],
+            [
+                "pre-commit",
+                "pytest",
+                "response-contract",
+                "response-schemas",
+                "release-artifacts",
+            ],
         ),
-        (["openai4s/host_dispatch.py"], ["pre-commit", "pytest", "harness-pr"]),
+        (
+            ["openai4s/host_dispatch.py"],
+            ["pre-commit", "pytest", "harness-pr", "release-artifacts"],
+        ),
         (["harness/scenarios/x.json"], ["pre-commit", "pytest", "harness-pr"]),
-        (["frontend/src/app.tsx"], ["pre-commit", "pytest", "frontend"]),
+        (
+            ["frontend/src/app.tsx"],
+            ["pre-commit", "pytest", "frontend", "release-artifacts"],
+        ),
         (["pyproject.toml"], ["pre-commit", "pytest", "release-artifacts"]),
+        (["README.md"], ["pre-commit", "pytest", "release-artifacts"]),
+        (["LICENSE"], ["pre-commit", "pytest", "release-artifacts"]),
+        (["docs/architecture.md"], ["pre-commit", "pytest", "release-artifacts"]),
+        (["scripts/check_changes.py"], ["pre-commit", "pytest", "release-artifacts"]),
+        (
+            [".github/CODE_OF_CONDUCT.md"],
+            ["pre-commit", "pytest", "release-artifacts"],
+        ),
+        ([".github/SECURITY.md"], ["pre-commit", "pytest", "release-artifacts"]),
+        (["frontend/README.md"], ["pre-commit", "pytest", "frontend"]),
+        (
+            ["frontend/package.json"],
+            ["pre-commit", "pytest", "frontend", "release-artifacts"],
+        ),
         (["skills/x/SKILL.md"], ["pre-commit", "pytest", "release-artifacts"]),
+        (
+            ["openai4s/server/webui/dist/index.html"],
+            [
+                "pre-commit",
+                "pytest",
+                "response-contract",
+                "response-schemas",
+                "release-artifacts",
+            ],
+        ),
+        (
+            ["openai4s/server/webui/dist/assets/index-abc.js"],
+            [
+                "pre-commit",
+                "pytest",
+                "response-contract",
+                "response-schemas",
+                "release-artifacts",
+            ],
+        ),
+        (["openai4s/kernel/r_worker.R"], ["pre-commit", "pytest", "release-artifacts"]),
+        (
+            ["openai4s/compute/templates/job.tmpl"],
+            ["pre-commit", "pytest", "release-artifacts"],
+        ),
+        (
+            ["openai4s/server/webui/vendor/renderer.js"],
+            [
+                "pre-commit",
+                "pytest",
+                "response-contract",
+                "response-schemas",
+                "release-artifacts",
+            ],
+        ),
+        (
+            ["openai4s_compute_provider/__init__.py"],
+            ["pre-commit", "pytest", "release-artifacts"],
+        ),
+        (
+            ["openai4s_worker_runtime/__init__.py"],
+            ["pre-commit", "pytest", "release-artifacts"],
+        ),
     ],
 )
 def test_check_changes_runs_the_gates_a_change_can_turn_red(paths, expected):

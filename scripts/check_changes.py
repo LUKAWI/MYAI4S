@@ -103,7 +103,34 @@ GATES: tuple[Gate, ...] = (
             "uv build --no-sources --out-dir dist --clear"
             " && uv run python scripts/verify_release_artifacts.py dist",
         ),
-        ("pyproject.toml", "MANIFEST.in", "uv.lock", "skills/", "envs/", "workflows/"),
+        (
+            "pyproject.toml",
+            "MANIFEST.in",
+            "uv.lock",
+            "README.md",
+            "LICENSE",
+            "skills/",
+            "envs/",
+            "workflows/",
+            "docs/",
+            "scripts/",
+            "tests/",
+            ".github/CODE_OF_CONDUCT.md",
+            ".github/SECURITY.md",
+            # Every shipped package and package-data tree is a wheel input.
+            "openai4s/",
+            "openai4s_compute_provider/",
+            "openai4s_worker_runtime/",
+            # Frontend build inputs only: docs under frontend/ do not ship.
+            "frontend/.npmrc",
+            "frontend/index.html",
+            "frontend/package.json",
+            "frontend/package-lock.json",
+            "frontend/tsconfig.json",
+            "frontend/tsconfig.node.json",
+            "frontend/vite.config.ts",
+            "frontend/src/",
+        ),
     ),
 )
 
