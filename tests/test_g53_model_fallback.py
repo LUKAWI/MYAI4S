@@ -254,6 +254,53 @@ def test_fallback_without_revisions_and_nonzero_revision_fails_closed(tmp_path):
         runner.close()
 
 
+def test_fallback_rejects_stale_current_revision(tmp_path):
+    from types import SimpleNamespace
+
+    from openai4s.server.model_fallback import fallback_config
+
+    cfg = Config(data_dir=tmp_path, llm=LLMConfig(provider="deepseek", api_key="k"))
+    runner = gateway_mod.SessionRunner(cfg, _Hub())
+    try:
+        service = ModelProfileService(
+            runner.store, runner.cfg, providers=lambda: gateway_mod.PROVIDERS
+        )
+        created = service.create(
+            {
+                "name": "stale fallback",
+                "provider": "chatgpt",
+                "base_url": "https://a.example/v1",
+                "model": "model-a",
+                "api_key": "sk-test-key",
+            }
+        )
+
+        def mutate(profiles):
+            for item in profiles:
+                if item["id"] == created["id"]:
+                    item["revisions"].append(
+                        {
+                            "revision": 2,
+                            "provider": item["provider"],
+                            "base_url": "https://b.example/v1",
+                            "model": "model-b",
+                        }
+                    )
+
+        runner.store.mutate_model_profiles(mutate)
+        row = next(
+            item
+            for item in runner.store.list_model_profiles()
+            if item["id"] == created["id"]
+        )
+        assert service.readiness(row)["state"] == "unsupported"
+        assert (
+            fallback_config(runner, SimpleNamespace(root_frame_id="root"), row) is None
+        )
+    finally:
+        runner.close()
+
+
 def test_profile_fallback_is_validated(tmp_path):
     cfg = Config(data_dir=tmp_path, llm=LLMConfig(provider="deepseek", api_key="k"))
     runner = gateway_mod.SessionRunner(cfg, _Hub())

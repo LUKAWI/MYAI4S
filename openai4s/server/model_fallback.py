@@ -216,14 +216,13 @@ def fallback_config(runner: Any, st: Any, profile: Mapping[str, Any]) -> Any:
     service = ModelProfileService(
         runner.store, runner.cfg, providers=lambda: runner_providers()
     )
-    recorded = ModelProfileService.revision_config(
-        profile, int(profile.get("revision") or 0)
-    )
+    try:
+        endpoint = service.profile_endpoint(profile)
+        revision = int(profile.get("revision") or 0)
+    except (ModelProfileError, TypeError, ValueError):
+        return None
+    recorded = ModelProfileService.revision_config(profile, revision)
     if recorded is None:
-        try:
-            endpoint = service.profile_endpoint(profile)
-        except ModelProfileError:
-            return None
         recorded = {
             "provider": profile.get("provider"),
             "base_url": endpoint,
