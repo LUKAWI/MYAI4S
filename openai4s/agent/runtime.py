@@ -1440,6 +1440,10 @@ class LocalActionExecutor:
     # G-70: a delegated child's circuit owes one corrective note before the
     # error and malformed rules stop it. False keeps a root run unchanged.
     corrective_grace: bool = False
+    # Stop probe for native tool batches. The Web executor already supplies
+    # its own; local/delegated runs must observe the same boundary. Kept after
+    # corrective_grace so existing positional callers do not shift.
+    cancelled: Callable[[], bool] | None = None
     # R1-RUN-10: kernel deaths in a row with no Cell finishing between them
     # (the Web turn's H-1 counter); the limit ends the run as it ends a turn.
     consecutive_kernel_deaths: int = field(default=0, init=False)
@@ -1617,6 +1621,7 @@ class LocalActionExecutor:
             outcome = execute_native_batch(
                 batch,
                 invoke,
+                cancelled=self.cancelled or (lambda: False),
                 parallel_policy=lambda call: tool_parallel_policy(
                     call,
                     metadata_resolver=(
@@ -1628,6 +1633,7 @@ class LocalActionExecutor:
             outcome = execute_native_batch(
                 batch,
                 invoke,
+                cancelled=self.cancelled or (lambda: False),
                 validate=lambda name, arguments: tool_validation_error(
                     name, arguments, self.tool_catalog
                 ),

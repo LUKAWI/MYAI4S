@@ -603,6 +603,60 @@ def test_native_batch_returns_one_canonical_tool_message_per_call(monkeypatch):
     assert outcome.completion is None and outcome.stop_reason is None
 
 
+def test_local_native_batch_honours_cancellation(monkeypatch):
+    stop = threading.Event()
+    entered = threading.Event()
+    release = threading.Event()
+    dispatched: list[dict] = []
+
+    def fake_execute(dispatcher, call):
+        dispatched.append(call)
+        if call["arguments"]["path"] == "first.txt":
+            entered.set()
+            assert release.wait(5)
+        return "ok", True
+
+    monkeypatch.setattr(runtime, "execute_tool_call", fake_execute)
+    executor = LocalActionExecutor(
+        FakeKernel(),
+        FakeDispatcher(),
+        lambda code, messages: None,
+        lambda code: {"stdout": "", "error": None},
+        cancelled=stop.is_set,
+    )
+    calls = (
+        _native_call(
+            0,
+            name="write_file",
+            arguments={"path": "first.txt", "content": "first"},
+        ),
+        _native_call(
+            1,
+            name="write_file",
+            arguments={"path": "second.txt", "content": "second"},
+        ),
+    )
+    outcomes = []
+
+    def run():
+        outcomes.append(
+            executor.execute(NativeToolBatch(calls), ModelReply(), RunState([]))
+        )
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    assert entered.wait(5)
+    stop.set()
+    release.set()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert [call["arguments"]["path"] for call in dispatched] == ["first.txt"]
+    assert (
+        "run was cancelled before execution"
+        in outcomes[0].history_messages[1]["content"]
+    )
+
+
 def test_writing_native_call_uses_delegated_capture_hooks(monkeypatch):
     events = []
 
