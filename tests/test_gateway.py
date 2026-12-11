@@ -1117,6 +1117,63 @@ def test_ws_stray_state_does_not_create_phantom_live_buffer_and_repl_is_bounded(
     assert hub.is_running(root) is False
 
 
+def test_ws_truncated_nested_event_keeps_its_sequence_for_fresh_replay():
+    hub = gateway_mod.WSHub()
+    hub._BUFFER_BYTE_CAP = 1024
+    root = "root-truncated-step"
+    hub.broadcast(root, {"type": "text_reset", "frame_id": root})
+    hub.broadcast(
+        root,
+        {"type": "step", "frame_id": root, "output": {"blob": "x" * 2000}},
+    )
+    truncated = hub._live[root]["events"][-1]
+    assert truncated["resume_truncated"] is True
+    assert truncated["seq"] == 2
+
+    class Conn:
+        def __init__(self):
+            self.subs = set()
+            self.sent = []
+
+        def send_json(self, event):
+            self.sent.append(dict(event))
+
+    conn = Conn()
+    hub.add(conn)
+    hub.subscribe(root, conn, 0)
+    begin = next(event for event in conn.sent if event.get("type") == "replay_begin")
+    assert begin["gap"] is True
+    assert conn.sent[-1]["type"] == "replay_end"
+    assert conn.sent[-1]["to_seq"] == 2
+    assert not any(event.get("type") == "step" for event in conn.sent)
+    assert any(
+        event.get("type") == "resume_truncated" and event.get("seq") == 2
+        for event in conn.sent
+    )
+
+    cursor = Conn()
+    hub.add(cursor)
+    hub.subscribe(root, cursor, 1, hub.epoch)
+    begin = next(event for event in cursor.sent if event.get("type") == "replay_begin")
+    assert begin["gap"] is True
+    assert cursor.sent[-1]["type"] == "replay_end"
+    assert cursor.sent[-1]["to_seq"] == 2
+    assert not any(event.get("type") == "step" for event in cursor.sent)
+    assert any(
+        event.get("type") == "resume_truncated" and event.get("seq") == 2
+        for event in cursor.sent
+    )
+
+    caught_up = Conn()
+    hub.add(caught_up)
+    hub.subscribe(root, caught_up, 2, hub.epoch)
+    begin = next(
+        event for event in caught_up.sent if event.get("type") == "replay_begin"
+    )
+    assert begin["gap"] is False
+    assert not any(event.get("type") == "step" for event in caught_up.sent)
+
+
 def test_ws_guardian_blocked_frame_closes_the_resume_window():
     hub = gateway_mod.WSHub()
     root = "root-guardian-blocked"
