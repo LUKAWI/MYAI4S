@@ -759,6 +759,81 @@ def _dispatcher(cfg, root, instance, factory):
     return dispatcher
 
 
+def test_background_executor_is_built_once_under_concurrent_first_use(
+    tmp_path, monkeypatch
+):
+    from openai4s.host_dispatch import build_dispatcher
+
+    cfg, store = _cfg_store(tmp_path)
+    dispatcher = build_dispatcher(cfg, frame_id=_root(store))
+    dispatcher.durable_background = False
+    original = background_mod.BackgroundExecutor
+    release_constructor = threading.Event()
+    condition = threading.Condition()
+    calls_started = 0
+    constructed: list[int] = []
+
+    class BlockingExecutor(original):
+        def __init__(self, *args, **kwargs):
+            with condition:
+                constructed.append(threading.get_ident())
+                condition.notify_all()
+            release_constructor.wait(5)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(background_mod, "BackgroundExecutor", BlockingExecutor)
+    # The pre-fix class has no lock. Installing one here lets the negative
+    # control wait for either all eight constructors (old code) or a held
+    # constructor lock (fixed code) without a scheduler-dependent sleep.
+    dispatcher._bg_lock = threading.Lock()
+    original_bg = dispatcher._bg
+
+    def tracked_bg():
+        nonlocal calls_started
+        with condition:
+            calls_started += 1
+            condition.notify_all()
+        return original_bg()
+
+    monkeypatch.setattr(dispatcher, "_bg", tracked_bg)
+    results: list[BackgroundExecutor] = []
+    guard = threading.Lock()
+
+    def build() -> None:
+        executor = tracked_bg()
+        with guard:
+            results.append(executor)
+
+    threads = [threading.Thread(target=build) for _ in range(8)]
+    try:
+        for thread in threads:
+            thread.start()
+        with condition:
+            while calls_started < 8:
+                assert condition.wait(5), "not every caller entered _bg()"
+        # Old code: all eight callers are inside the blocked constructor.
+        # Fixed code: one caller holds _bg_lock and the other seven are queued
+        # behind it. Both states are observed directly; no timing guess is used.
+        with condition:
+            while len(constructed) < 8 and not dispatcher._bg_lock.locked():
+                assert condition.wait(5), "constructor race did not reach a barrier"
+        release_constructor.set()
+        for thread in threads:
+            thread.join(5)
+        assert all(not thread.is_alive() for thread in threads)
+        assert len(constructed) == 1
+        assert len(results) == 8
+        assert len({id(executor) for executor in results}) == 1
+        assert dispatcher._bg_executor is results[0]
+    finally:
+        release_constructor.set()
+        for thread in threads:
+            thread.join(5)
+        if dispatcher._bg_executor is not None:
+            dispatcher._bg_executor.shutdown(timeout_per_job=0.1)
+        store.close()
+
+
 class _OkKernel:
     def __init__(self, chunks=(), result=None, generation=None):
         self.chunks = chunks

@@ -1792,6 +1792,7 @@ class HostDispatcher:
         self._app_tiles_dropped = 0
         # background executor (exec_peek / exec_interrupt), built lazily.
         self._bg_executor: Any = None
+        self._bg_lock = threading.Lock()
         # Runtime adapter for independent background kernels. Gateway/CLI set
         # this dynamically so jobs inherit the foreground workspace and env.
         self.background_kernel_factory: Callable[[], Any] | None = None
@@ -4933,50 +4934,55 @@ class HostDispatcher:
         host_calls still resolve against the same store/session.
         """
         if self._bg_executor is None:
-            from openai4s.kernel.background import BackgroundExecutor
-            from openai4s.process_instance import PROCESS_INSTANCE_ID
+            with self._bg_lock:
+                if self._bg_executor is not None:
+                    return self._bg_executor
+                from openai4s.kernel.background import BackgroundExecutor
+                from openai4s.process_instance import PROCESS_INSTANCE_ID
 
-            receipts = None
-            if getattr(self, "durable_background", False):
-                from openai4s.storage.background_execs import BoundBackgroundReceipts
+                receipts = None
+                if getattr(self, "durable_background", False):
+                    from openai4s.storage.background_execs import (
+                        BoundBackgroundReceipts,
+                    )
 
-                store = get_store(self.cfg.db_path)
-                root = str(self.frame_id or "")
-                owner: str | None = None
-                try:
-                    record = store.team.session_owner(root)
-                except Exception:
-                    record = None
-                if isinstance(record, dict):
-                    user = record.get("user_id")
-                    if isinstance(user, str) and user.strip():
-                        owner = user.strip()
-                configured = getattr(self, "daemon_instance", None)
-                instance = str(configured or PROCESS_INSTANCE_ID)
-                receipts = BoundBackgroundReceipts(
-                    store.background_exec_receipts,
-                    root_frame_id=root,
-                    frame_id=root or None,
-                    daemon_instance=instance,
-                    owner_user_id=owner,
+                    store = get_store(self.cfg.db_path)
+                    root = str(self.frame_id or "")
+                    owner: str | None = None
+                    try:
+                        record = store.team.session_owner(root)
+                    except Exception:
+                        record = None
+                    if isinstance(record, dict):
+                        user = record.get("user_id")
+                        if isinstance(user, str) and user.strip():
+                            owner = user.strip()
+                    configured = getattr(self, "daemon_instance", None)
+                    instance = str(configured or PROCESS_INSTANCE_ID)
+                    receipts = BoundBackgroundReceipts(
+                        store.background_exec_receipts,
+                        root_frame_id=root,
+                        frame_id=root or None,
+                        daemon_instance=instance,
+                        owner_user_id=owner,
+                    )
+                self._bg_executor = BackgroundExecutor(
+                    kernel_factory=self._new_background_kernel,
+                    dispatcher=self,
+                    lifetime_factory=lambda: (
+                        self.background_execution_lease()
+                        if self.background_execution_lease is not None
+                        else nullcontext()
+                    ),
+                    receipts=receipts,
                 )
-            self._bg_executor = BackgroundExecutor(
-                kernel_factory=self._new_background_kernel,
-                dispatcher=self,
-                lifetime_factory=lambda: (
-                    self.background_execution_lease()
-                    if self.background_execution_lease is not None
-                    else nullcontext()
-                ),
-                receipts=receipts,
-            )
-            if receipts is not None:
-                try:
-                    receipts.prune(int(time.time() * 1000))
-                except Exception:
-                    # A prune failure leaves the raw row non-terminal. Reads
-                    # still derive outcome_unknown, and the launch can proceed.
-                    pass
+                if receipts is not None:
+                    try:
+                        receipts.prune(int(time.time() * 1000))
+                    except Exception:
+                        # A prune failure leaves the raw row non-terminal. Reads
+                        # still derive outcome_unknown, and the launch can proceed.
+                        pass
         return self._bg_executor
 
     def _m_exec_background(self, spec: dict) -> dict:
