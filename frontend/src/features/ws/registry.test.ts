@@ -102,6 +102,18 @@ describe("WS handler registry", () => {
     expect(_seqSeen.value.fid).toBe(2);
   });
 
+  it("advances past a sequenced resume_truncated marker without rendering it", () => {
+    handleIncomingMessage(
+      JSON.stringify({
+        type: "resume_truncated",
+        original_type: "step",
+        root_frame_id: "fid",
+        seq: 2,
+      }),
+    );
+    expect(_seqSeen.value.fid).toBe(2);
+  });
+
   it("does not advance when onEvent itself is called (E2E path)", () => {
     registerWsHandler("ok", () => {});
     onEvent({ type: "ok", root_frame_id: "fid", seq: 9 });
