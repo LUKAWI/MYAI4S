@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import time
 import uuid
@@ -906,7 +907,7 @@ class ModelProfileService:
 
         provider = str(profile.get("provider") or "")
         model = self.effective_model_id(provider, profile.get("model"))
-        base_url = str(profile.get("base_url") or "") or None
+        base_url = self.profile_endpoint(profile) or None
         credential = self.credential(profile)
         cfg = LLMConfig(
             provider=provider,
@@ -1106,6 +1107,14 @@ class ModelProfileService:
           unsupported  — the protocol is not one the LLM layer dispatches
         """
         provider = str(profile.get("provider") or "").strip().lower()
+        try:
+            self.profile_endpoint(profile)
+        except ModelProfileError as exc:
+            return {
+                "state": "unsupported",
+                "detail": str(exc),
+                "checked_endpoint": False,
+            }
         problems: list[str] = []
         details: list[str] = []
         if provider not in PROFILE_PROTOCOLS:
@@ -1163,11 +1172,39 @@ class ModelProfileService:
         credential it can no longer produce. ``hide_endpoint`` blanks
         ``base_url`` for a team member (`team_policy.hides_instance_endpoint`).
         """
+        try:
+            revision_number = int(profile.get("revision") or 0)
+        except (TypeError, ValueError):
+            revision_number = 0
+        try:
+            endpoint = self.profile_endpoint(profile)
+        except ModelProfileError as exc:
+            # Legacy rows may predate validation. Do not let credential or
+            # receipt projection re-parse the malformed URL into a 500, and
+            # never echo a raw legacy value that may carry credentials.
+            return {
+                "id": profile.get("id"),
+                "name": profile.get("name") or "",
+                "provider": profile.get("provider") or "",
+                "base_url": "" if hide_endpoint else "<invalid endpoint>",
+                "model": profile.get("model") or "",
+                "has_api_key": False,
+                "credential_source": CREDENTIAL_MISSING,
+                "readiness": {
+                    "state": "unsupported",
+                    "detail": str(exc),
+                    "checked_endpoint": False,
+                },
+                "revision": revision_number or None,
+                "capability_receipt": None,
+                "effective_capabilities": None,
+                "fallback_profile_id": str(profile.get("fallback_profile_id") or ""),
+            }
         return {
             "id": profile.get("id"),
             "name": profile.get("name") or "",
             "provider": profile.get("provider") or "",
-            "base_url": "" if hide_endpoint else (profile.get("base_url") or ""),
+            "base_url": "" if hide_endpoint else endpoint,
             "model": profile.get("model") or "",
             "has_api_key": bool(self.resolve_key(profile)),
             # Where the credential this profile is dispatched under comes from:
@@ -1181,7 +1218,7 @@ class ModelProfileService:
             # The number a session binds to. Surfaced so a client can show
             # which configuration a session is pinned at, and tell "this is the
             # current one" from "this profile has moved on since".
-            "revision": int(profile.get("revision") or 0) or None,
+            "revision": revision_number or None,
             # Exact probe receipt, or a stale prior one.  Never contacts the
             # endpoint: SQLite only.  This is the *observation*: it is not the
             # request decision.
@@ -1300,11 +1337,17 @@ class ModelProfileService:
             profile_id = str(profile.get("id") or "").strip()
             if not profile_id:
                 continue
+            try:
+                endpoint = self.profile_endpoint(profile)
+            except ModelProfileError:
+                # Legacy malformed rows remain visible in profile management
+                # but are not selectable or pinable.
+                continue
             model_id = self.effective_model_id(
                 profile.get("provider"), profile.get("model")
             )
             provider = str(profile.get("provider") or "")
-            base_url = "" if hide_endpoint else str(profile.get("base_url") or "")
+            base_url = "" if hide_endpoint else endpoint
             add(
                 profile_id,
                 profile.get("name") or model_id or "profile",
@@ -1315,14 +1358,17 @@ class ModelProfileService:
                 provider=provider,
                 base_url=base_url,
                 source="profile",
-                **self._picker_tags(
-                    provider, model_id, str(profile.get("base_url") or "")
-                ),
+                **self._picker_tags(provider, model_id, endpoint),
                 # The revision a choice of this entry pins now. A session pinned
                 # to an earlier one of the same profile shows the difference
                 # instead of this entry, so choosing it is a change that re-pins.
                 revision=int(profile.get("revision") or 0),
             )
+        selected = str(default_model_id or "").strip()
+        active_id = str(self.store.get_setting("active_model_profile") or "").strip()
+        if active_id and selected == active_id and active_id not in seen_ids:
+            fallback_id = str(live) if str(live) in seen_ids else ""
+            default_model_id = fallback_id or (models[0]["id"] if models else selected)
         return {"models": {"default": models}, "default_model_id": default_model_id}
 
     def _active_live_profile(
@@ -1342,6 +1388,10 @@ class ModelProfileService:
         )
         if profile is None:
             return None
+        try:
+            profile_base = self.profile_endpoint(profile)
+        except ModelProfileError:
+            return None
 
         def bare(value: Any) -> str:
             return str(value or "").strip().rstrip("/")
@@ -1349,7 +1399,7 @@ class ModelProfileService:
         live_base = bare(self.store.get_setting("llm_base_url"))
         same = (
             bare(profile.get("provider")).lower() == bare(live_provider).lower()
-            and bare(profile.get("base_url")) == live_base
+            and bare(profile_base) == live_base
             and self.effective_model_id(profile.get("provider"), profile.get("model"))
             == live_model
         )
@@ -1445,12 +1495,31 @@ class ModelProfileService:
         Returns the revision number now current.
         """
         history = profile.get("revisions")
-        if not isinstance(history, list):
+        if history is None:
             history = []
+        elif not isinstance(history, list):
+            raise ModelProfileError("invalid model revision metadata", 409)
         current = cls._configuration(profile)
-        previous = int(profile.get("revision") or 0)
+        try:
+            previous = int(profile.get("revision") or 0)
+        except (TypeError, ValueError) as exc:
+            raise ModelProfileError("invalid model revision metadata", 409) from exc
+        if previous < 0:
+            raise ModelProfileError("invalid model revision metadata", 409)
         if history:
             last = history[-1]
+            if not isinstance(last, dict):
+                raise ModelProfileError("invalid model revision metadata", 409)
+            try:
+                last_revision = int(last.get("revision") or 0)
+            except (TypeError, ValueError) as exc:
+                raise ModelProfileError("invalid model revision metadata", 409) from exc
+            if last_revision < 1:
+                raise ModelProfileError("invalid model revision metadata", 409)
+            if previous and previous != last_revision:
+                raise ModelProfileError(
+                    "current model revision is not the latest revision", 409
+                )
             if (
                 tuple(str(last.get(field) or "") for field in cls.REVISIONED_FIELDS)
                 == current
@@ -1458,8 +1527,9 @@ class ModelProfileService:
                 # Nothing that identifies the configuration changed, so this is
                 # still the same revision. Editing a name repeatedly must not
                 # produce a history of identical entries.
-                return int(last.get("revision") or 1)
-            revision = int(last.get("revision") or 0) + 1
+                profile["revision"] = last_revision
+                return last_revision
+            revision = last_revision + 1
         else:
             revision = 1
         if previous and revision != previous:
@@ -1485,9 +1555,29 @@ class ModelProfileService:
         a profile was rebuilt. Guessing the nearest revision would be the
         "silently follow latest" behaviour D2 exists to remove.
         """
-        for entry in profile.get("revisions") or []:
-            if int(entry.get("revision") or 0) == int(revision):
-                return dict(entry)
+        try:
+            wanted = int(revision)
+        except (TypeError, ValueError):
+            return None
+        history = profile.get("revisions")
+        if not isinstance(history, list):
+            return None
+        for entry in history:
+            if not isinstance(entry, dict):
+                continue
+            try:
+                entry_revision = int(entry.get("revision") or 0)
+            except (TypeError, ValueError):
+                continue
+            if entry_revision == wanted:
+                config = dict(entry)
+                try:
+                    config["base_url"] = cls._base_url(config.get("base_url"))
+                except ModelProfileError:
+                    # A malformed legacy revision is unavailable for binding;
+                    # callers already translate None into the controlled 409.
+                    return None
+                return config
         return None
 
     @staticmethod
@@ -1498,6 +1588,104 @@ class ModelProfileService:
                 "protocol must be one of: " + ", ".join(PROFILE_PROTOCOLS)
             )
         return protocol
+
+    @staticmethod
+    def _base_url(value: Any) -> str:
+        """Return a normalized absolute HTTP(S) endpoint or an empty default.
+
+        `normalize_endpoint` deliberately preserves unparseable input for
+        callers that validate it themselves. Profile storage is such a caller:
+        persisting `file:///...` or a bare host would create a permanently
+        undispatchable profile and seal it into an immutable revision.
+        """
+        raw = str(value or "").strip()
+        if any(ord(char) <= 0x20 or ord(char) == 0x7F for char in raw):
+            raise ModelProfileError("base_url must not contain whitespace or controls")
+        if any(ord(char) > 0x7F for char in raw) or "\\" in raw or "|" in raw:
+            raise ModelProfileError(
+                "base_url must be an ASCII HTTP(S) URL without backslashes or pipes"
+            )
+        try:
+            text = normalize_endpoint(raw)
+        except ValueError as exc:
+            raise ModelProfileError(
+                "base_url must be an absolute http(s) URL with a valid port"
+            ) from exc
+        if not text:
+            return ""
+        try:
+            parts = urlsplit(text)
+            # Accessing port performs the range/type validation urlsplit omits.
+            _ = parts.port
+            if parts.port == 0:
+                raise ValueError("port 0 is not connectable")
+        except ValueError as exc:
+            raise ModelProfileError(
+                "base_url must be an absolute http(s) URL with a valid port"
+            ) from exc
+        if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+            raise ModelProfileError(
+                "base_url must be an absolute http(s) URL with a valid host"
+            )
+        hostname = parts.hostname
+        try:
+            ipaddress.ip_address(hostname)
+        except ValueError:
+            labels = hostname.split(".")
+            if len(hostname) > 253 or any(
+                not label
+                or len(label) > 63
+                or label.startswith("-")
+                or label.endswith("-")
+                or any(
+                    char
+                    not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+                    for char in label
+                )
+                for label in labels
+            ):
+                raise ModelProfileError("base_url contains an invalid host")
+        return text
+
+    def profile_endpoint(self, profile: Mapping[str, Any]) -> str:
+        """Validate both the current row and its current immutable revision."""
+        endpoint = self._base_url(profile.get("base_url"))
+        try:
+            revision = int(profile.get("revision") or 0)
+        except (TypeError, ValueError) as exc:
+            raise ModelProfileError("invalid model revision metadata", 409) from exc
+        revisions = profile.get("revisions") or []
+        if not isinstance(revisions, list):
+            raise ModelProfileError("invalid model revision metadata", 409)
+        if revision:
+            recorded = self.revision_config(profile, revision)
+            if not revisions or recorded is None:
+                raise ModelProfileError(
+                    "current model revision is unavailable or invalid", 409
+                )
+            latest = revisions[-1]
+            if not isinstance(latest, dict):
+                raise ModelProfileError("invalid model revision metadata", 409)
+            try:
+                latest_revision = int(latest.get("revision") or 0)
+            except (TypeError, ValueError) as exc:
+                raise ModelProfileError("invalid model revision metadata", 409) from exc
+            if latest_revision != revision:
+                raise ModelProfileError(
+                    "current model revision is not the latest revision", 409
+                )
+            for field in self.REVISIONED_FIELDS:
+                current = (
+                    endpoint
+                    if field == "base_url"
+                    else str(profile.get(field) or "").strip()
+                )
+                sealed = str(recorded.get(field) or "").strip()
+                if current != sealed:
+                    raise ModelProfileError(
+                        "current model revision does not match the profile", 409
+                    )
+        return endpoint
 
     def create(self, body: Mapping[str, Any]) -> dict[str, Any]:
         name = str(body.get("name") or "").strip()
@@ -1513,7 +1701,7 @@ class ModelProfileService:
             # revision with whatever userinfo or query the user typed in it --
             # 7.2's "secrets do not enter the snapshot", violated through the
             # endpoint rather than the key.
-            "base_url": normalize_endpoint(body.get("base_url")),
+            "base_url": self._base_url(body.get("base_url")),
             "model": str(body.get("model") or "").strip(),
             # The blob records a reference; the key itself goes to the broker.
             "api_key": self._store_key(profile_id, clean_api_key(body.get("api_key"))),
@@ -1537,12 +1725,21 @@ class ModelProfileService:
             # already gone -- activating it would copy an empty key into the live
             # settings and read as a working configuration.
             raise ModelProfileError("profile not found", 404)
+        # Legacy rows may predate write-time endpoint validation. Refuse before
+        # copying an invalid URL into the active settings, and use the
+        # normalized return so legacy userinfo/query cannot reach live config.
+        endpoint = self.profile_endpoint(profile)
         for field, setting in (
             ("provider", "llm_provider"),
             ("base_url", "llm_base_url"),
             ("model", "llm_model"),
         ):
-            self.store.set_setting(setting, str(profile.get(field) or "").strip())
+            value = (
+                endpoint
+                if field == "base_url"
+                else str(profile.get(field) or "").strip()
+            )
+            self.store.set_setting(setting, value)
         # resolve_key, not the raw field: activating must copy the *key* into
         # llm_api_key, not the reference that stands for it.
         self.store.set_secret_setting(
@@ -1578,6 +1775,17 @@ class ModelProfileService:
             )
             if profile is None:
                 return None
+            # Validate before any field/key mutation. Supplying a new valid
+            # base_url may repair a legacy row; omitting it must not let a
+            # rename or key rotation copy an invalid active endpoint.
+            endpoint = self._base_url(
+                body.get("base_url")
+                if "base_url" in body and body["base_url"] is not None
+                else profile.get("base_url")
+            )
+            if not ("base_url" in body and body["base_url"] is not None):
+                self.profile_endpoint(profile)
+            profile["base_url"] = endpoint
             provider_changed = bool(
                 protocol is not None
                 and protocol != str(profile.get("provider") or "").strip().lower()
@@ -1585,13 +1793,9 @@ class ModelProfileService:
             replacement_key = (
                 clean_api_key(body.get("api_key")) if body.get("api_key") else ""
             )
-            for field in ("name", "base_url", "model"):
+            for field in ("name", "model"):
                 if field in body and body[field] is not None:
-                    profile[field] = (
-                        normalize_endpoint(body[field])
-                        if field == "base_url"
-                        else str(body[field]).strip()
-                    )
+                    profile[field] = str(body[field]).strip()
             if protocol is not None:
                 profile["provider"] = protocol
             if "fallback_profile_id" in body:
@@ -1635,12 +1839,18 @@ class ModelProfileService:
             self._recompute_receipt_evidence(self._receipt_keys_for_profile(profile_id))
         selected_model: str | None = None
         if self.store.get_setting("active_model_profile") == profile["id"]:
+            active_endpoint = self._base_url(profile.get("base_url"))
             for field, setting in (
                 ("provider", "llm_provider"),
                 ("base_url", "llm_base_url"),
                 ("model", "llm_model"),
             ):
-                self.store.set_setting(setting, str(profile.get(field) or ""))
+                value = (
+                    active_endpoint
+                    if field == "base_url"
+                    else str(profile.get(field) or "")
+                )
+                self.store.set_setting(setting, value)
             self.store.set_secret_setting(
                 "llm_api_key", self.resolve_key(profile), scope="llm"
             )

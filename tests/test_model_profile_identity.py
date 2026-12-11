@@ -452,6 +452,457 @@ def test_a_queued_item_whose_frozen_profile_died_fails_visibly(runner):
 # --- three mechanisms that existed, each wired to one call site ------------
 
 
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "file:///tmp/models",
+        "ftp://example.com/v1",
+        "api.example.com/v1",
+        "http://",
+        "https://example.com:99999/v1",
+        "https://example.com:0/v1",
+        "https://example.com:notaport/v1",
+        "https://exa mple.com/v1",
+        "https://example.com/a b",
+        "https://example.com/\x00",
+        "https://example.com/é",
+        "https://example.com/\tpath",
+        "https://example.com/\npath",
+        "https://example.com|evil/v1",
+        "https://example.com<evil>/v1",
+        "https://foo.-bar/v1",
+        "https://" + "a" * 64 + ".example/v1",
+    ],
+)
+def test_model_profile_create_rejects_invalid_endpoints(runner, base_url):
+    from openai4s.server.model_profiles import ModelProfileError
+
+    service = _service(runner)
+    with pytest.raises(ModelProfileError, match="base_url") as failure:
+        service.create(
+            {
+                "name": "invalid endpoint",
+                "provider": "chatgpt",
+                "model": "gpt-4o",
+                "base_url": base_url,
+                "api_key": "sk-test",
+            }
+        )
+    assert failure.value.status_code == 400
+    assert runner.store.list_model_profiles() == []
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "file:///tmp/models",
+        "ftp://example.com/v1",
+        "api.example.com/v1",
+        "https://example.com:99999/v1",
+        "https://example.com:0/v1",
+        "https://exa mple.com/v1",
+        "https://example.com/a b",
+        "https://example.com/\x00",
+        "https://example.com/é",
+        "https://example.com/\tpath",
+        "https://example.com/\npath",
+        "https://example.com|evil/v1",
+        "https://example.com<evil>/v1",
+    ],
+)
+def test_model_profile_edit_rejects_invalid_endpoints_without_mutating(
+    runner, base_url
+):
+    from openai4s.server.model_profiles import ModelProfileError
+
+    service = _service(runner)
+    created = _profile(
+        runner,
+        name="valid",
+        provider="chatgpt",
+        model="gpt-4o",
+        base_url="https://api.example.com/v1",
+    )
+    with pytest.raises(ModelProfileError, match="base_url") as failure:
+        service.edit(created["id"], {"base_url": base_url})
+    assert failure.value.status_code == 400
+    row = next(
+        item
+        for item in runner.store.list_model_profiles()
+        if item["id"] == created["id"]
+    )
+    assert row["base_url"] == "https://api.example.com/v1"
+
+
+def test_legacy_invalid_endpoint_is_not_ready_or_activatable(runner):
+    from openai4s.server.model_profiles import ModelProfileError
+
+    service = _service(runner)
+    created = _profile(
+        runner,
+        name="legacy invalid",
+        provider="chatgpt",
+        model="gpt-4o",
+        base_url="https://api.example.com/v1",
+    )
+
+    def corrupt(profiles):
+        for item in profiles:
+            if item["id"] == created["id"]:
+                item["base_url"] = "https://example.com:notaport/v1"
+
+    runner.store.mutate_model_profiles(corrupt)
+    row = next(
+        item
+        for item in runner.store.list_model_profiles()
+        if item["id"] == created["id"]
+    )
+    assert service.readiness(row)["state"] == "unsupported"
+    projected = service.public_profile(row)
+    assert projected["readiness"]["state"] == "unsupported"
+    assert projected["base_url"] == "<invalid endpoint>"
+    assert projected["has_api_key"] is False
+    runner.store.set_setting("active_model_profile", created["id"])
+    runner.store.set_setting("llm_base_url", "https://active.example/v1")
+    with pytest.raises(ModelProfileError, match="base_url"):
+        service.edit(created["id"], {"name": "renamed"})
+    assert runner.store.get_setting("llm_base_url") == "https://active.example/v1"
+    assert (
+        next(
+            item
+            for item in runner.store.list_model_profiles()
+            if item["id"] == created["id"]
+        )["name"]
+        == "legacy invalid"
+    )
+    with pytest.raises(ModelProfileError, match="base_url"):
+        service.activate(created["id"])
+    assert runner.store.get_setting("llm_base_url") == "https://active.example/v1"
+
+
+def test_legacy_activation_uses_the_normalized_credential_free_endpoint(runner):
+    service = _service(runner)
+    created = _profile(
+        runner,
+        name="legacy credentials",
+        provider="chatgpt",
+        model="gpt-4o",
+        base_url="https://api.example.com/v1",
+    )
+
+    def corrupt(profiles):
+        for item in profiles:
+            if item["id"] == created["id"]:
+                item["base_url"] = "https://user:secret@api.example.com/v1/?key=hidden"
+
+    runner.store.mutate_model_profiles(corrupt)
+    service.activate(created["id"])
+    assert runner.store.get_setting("llm_base_url") == "https://api.example.com/v1"
+
+
+def test_invalid_active_profile_does_not_leave_a_dangling_selector_default(runner):
+    service = _service(runner)
+    created = _profile(
+        runner,
+        name="active",
+        provider="chatgpt",
+        model="gpt-4o",
+        base_url="https://api.example.com/v1",
+    )
+    service.activate(created["id"])
+
+    def mutate(profiles):
+        for item in profiles:
+            if item["id"] == created["id"]:
+                item["base_url"] = "https://example.com:notaport/v1"
+
+    runner.store.mutate_model_profiles(mutate)
+    payload = service.models_payload(created["id"])
+    offered = {item["id"] for item in payload["models"]["default"]}
+    assert created["id"] not in offered
+    assert payload["default_model_id"] in offered
+
+
+def test_ipv6_local_endpoint_remains_valid(runner):
+    created = _profile(
+        runner,
+        name="ipv6 local",
+        provider="chatgpt",
+        model="local-model",
+        base_url="http://[::1]:11434/v1",
+        key="",
+    )
+    assert created["base_url"] == "http://[::1]:11434/v1"
+    assert created["readiness"]["state"] == "ready"
+
+
+def test_current_revision_must_match_the_current_profile(runner):
+    service = _service(runner)
+    created = _profile(
+        runner,
+        name="mismatched revision",
+        provider="chatgpt",
+        model="model-a",
+        base_url="https://a.example/v1",
+    )
+
+    def mutate(profiles):
+        for item in profiles:
+            if item["id"] == created["id"]:
+                item["revisions"][0]["model"] = "model-b"
+                item["revisions"][0]["base_url"] = "https://b.example/v1"
+
+    runner.store.mutate_model_profiles(mutate)
+    row = next(
+        item
+        for item in runner.store.list_model_profiles()
+        if item["id"] == created["id"]
+    )
+    assert service.readiness(row)["state"] == "unsupported"
+    assert service.public_profile(row)["readiness"]["state"] == "unsupported"
+
+
+def test_current_revision_must_be_the_latest_history_entry(runner):
+    service = _service(runner)
+    created = _profile(
+        runner,
+        name="stale current revision",
+        provider="chatgpt",
+        model="model-a",
+        base_url="https://a.example/v1",
+    )
+
+    def mutate(profiles):
+        for item in profiles:
+            if item["id"] == created["id"]:
+                item["revisions"].append(
+                    {
+                        "revision": 2,
+                        "provider": item["provider"],
+                        "base_url": "https://b.example/v1",
+                        "model": "model-b",
+                    }
+                )
+
+    runner.store.mutate_model_profiles(mutate)
+    row = next(
+        item
+        for item in runner.store.list_model_profiles()
+        if item["id"] == created["id"]
+    )
+    assert service.readiness(row)["state"] == "unsupported"
+    assert service.public_profile(row)["readiness"]["state"] == "unsupported"
+
+
+def test_missing_or_malformed_revision_metadata_fails_closed(runner):
+    service = _service(runner)
+    created = _profile(
+        runner,
+        name="bad metadata",
+        provider="chatgpt",
+        model="gpt-4o",
+        base_url="https://api.example.com/v1",
+    )
+
+    def mutate(profiles):
+        for item in profiles:
+            if item["id"] == created["id"]:
+                item["revisions"] = []
+                item["revision"] = 1
+
+    runner.store.mutate_model_profiles(mutate)
+    row = next(
+        item
+        for item in runner.store.list_model_profiles()
+        if item["id"] == created["id"]
+    )
+    assert service.readiness(row)["state"] == "unsupported"
+    assert service.public_profile(row)["readiness"]["state"] == "unsupported"
+
+    def malformed(profiles):
+        for item in profiles:
+            if item["id"] == created["id"]:
+                item["revision"] = "notaport"
+
+    runner.store.mutate_model_profiles(malformed)
+    row = next(
+        item
+        for item in runner.store.list_model_profiles()
+        if item["id"] == created["id"]
+    )
+    assert service.readiness(row)["state"] == "unsupported"
+    assert service.public_profile(row)["readiness"]["state"] == "unsupported"
+
+
+def test_edit_rejects_malformed_revision_history_without_mutating(runner):
+    from openai4s.server.model_profiles import ModelProfileError
+
+    service = _service(runner)
+    created = _profile(
+        runner,
+        name="bad history",
+        provider="chatgpt",
+        model="gpt-4o",
+        base_url="https://api.example.com/v1",
+    )
+
+    def mutate(profiles):
+        for item in profiles:
+            if item["id"] == created["id"]:
+                item["revisions"].append(
+                    {
+                        "revision": "not-a-revision",
+                        "provider": item["provider"],
+                        "base_url": item["base_url"],
+                        "model": item["model"],
+                    }
+                )
+
+    runner.store.mutate_model_profiles(mutate)
+    before = runner.store.list_model_profiles()
+    with pytest.raises(ModelProfileError, match="revision") as failure:
+        service.edit(created["id"], {"name": "renamed"})
+    assert failure.value.status_code == 409
+    assert runner.store.list_model_profiles() == before
+
+
+def test_non_mapping_revision_history_fails_closed(runner):
+    service = _service(runner)
+    created = _profile(
+        runner,
+        name="bad history entries",
+        provider="chatgpt",
+        model="gpt-4o",
+        base_url="https://api.example.com/v1",
+    )
+
+    def mutate(profiles):
+        for item in profiles:
+            if item["id"] == created["id"]:
+                item["revisions"] = [None]
+                item["revision"] = 1
+
+    runner.store.mutate_model_profiles(mutate)
+    row = next(
+        item
+        for item in runner.store.list_model_profiles()
+        if item["id"] == created["id"]
+    )
+    assert service.readiness(row)["state"] == "unsupported"
+    assert service.public_profile(row)["readiness"]["state"] == "unsupported"
+
+    def mutate_container(profiles):
+        for item in profiles:
+            if item["id"] == created["id"]:
+                item["revisions"] = {"1": {"revision": 1}}
+
+    runner.store.mutate_model_profiles(mutate_container)
+    row = next(
+        item
+        for item in runner.store.list_model_profiles()
+        if item["id"] == created["id"]
+    )
+    assert service.readiness(row)["state"] == "unsupported"
+    assert service.public_profile(row)["readiness"]["state"] == "unsupported"
+
+
+def test_legacy_revision_endpoint_is_normalized_or_unavailable(runner):
+    service = _service(runner)
+    created = _profile(
+        runner,
+        name="legacy revision",
+        provider="chatgpt",
+        model="gpt-4o",
+        base_url="https://api.example.com/v1",
+    )
+
+    def set_revision_url(value):
+        def mutate(profiles):
+            for item in profiles:
+                if item["id"] == created["id"]:
+                    item["revisions"][0]["base_url"] = value
+
+        runner.store.mutate_model_profiles(mutate)
+        return next(
+            item
+            for item in runner.store.list_model_profiles()
+            if item["id"] == created["id"]
+        )
+
+    row = set_revision_url("https://user:secret@api.example.com/v1/?key=hidden")
+    recorded = service.revision_config(row, 1)
+    assert recorded is not None
+    assert recorded["base_url"] == "https://api.example.com/v1"
+    assert "secret" not in str(recorded)
+    assert "hidden" not in str(recorded)
+
+    row = set_revision_url("https://example.com:notaport/v1")
+    assert service.revision_config(row, 1) is None
+
+
+def test_current_revision_is_validated_before_readiness_activation_and_selection(
+    runner,
+):
+    from openai4s.server.model_profiles import ModelProfileError
+
+    service = _service(runner)
+    created = _profile(
+        runner,
+        name="bad current revision",
+        provider="chatgpt",
+        model="gpt-4o",
+        base_url="https://api.example.com/v1",
+    )
+
+    def corrupt(profiles):
+        for item in profiles:
+            if item["id"] == created["id"]:
+                item["revisions"][0]["base_url"] = "https://example.com:notaport/v1"
+
+    runner.store.mutate_model_profiles(corrupt)
+    row = next(
+        item
+        for item in runner.store.list_model_profiles()
+        if item["id"] == created["id"]
+    )
+    assert service.readiness(row)["state"] == "unsupported"
+    assert service.public_profile(row)["readiness"]["state"] == "unsupported"
+    with pytest.raises(ModelProfileError, match="revision"):
+        service.activate(created["id"])
+    entries = service.models_payload("")["models"]["default"]
+    assert all(item.get("profile_id") != created["id"] for item in entries)
+
+
+def test_legacy_selector_entries_use_safe_endpoints_and_skip_invalid_rows(runner):
+    service = _service(runner)
+    created = _profile(
+        runner,
+        name="legacy selector",
+        provider="chatgpt",
+        model="gpt-4o",
+        base_url="https://api.example.com/v1",
+    )
+
+    def set_url(value):
+        def mutate(profiles):
+            for item in profiles:
+                if item["id"] == created["id"]:
+                    item["base_url"] = value
+
+        runner.store.mutate_model_profiles(mutate)
+
+    set_url("https://user:secret@api.example.com/v1/?key=hidden")
+    entries = service.models_payload("")["models"]["default"]
+    entry = next(item for item in entries if item.get("profile_id") == created["id"])
+    assert entry["base_url"] == "https://api.example.com/v1"
+    assert "secret" not in str(entry)
+    assert "hidden" not in str(entry)
+
+    set_url("https://example.com:notaport/v1")
+    entries = service.models_payload("")["models"]["default"]
+    assert all(item.get("profile_id") != created["id"] for item in entries)
+
+
 def test_an_endpoint_with_credentials_is_never_stored_published_or_sealed(runner):
     """7.2 says secrets do not enter the snapshot. The key obeyed; the URL did not.
 

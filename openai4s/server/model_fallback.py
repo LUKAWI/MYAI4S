@@ -211,14 +211,23 @@ def fallback_config(runner: Any, st: Any, profile: Mapping[str, Any]) -> Any:
     """
 
     from openai4s.server import model_options
-    from openai4s.server.model_profiles import ModelProfileService
+    from openai4s.server.model_profiles import ModelProfileError, ModelProfileService
 
     service = ModelProfileService(
         runner.store, runner.cfg, providers=lambda: runner_providers()
     )
-    recorded = ModelProfileService.revision_config(
-        profile, int(profile.get("revision") or 0)
-    ) or {key: profile.get(key) for key in ("provider", "base_url", "model")}
+    try:
+        endpoint = service.profile_endpoint(profile)
+        revision = int(profile.get("revision") or 0)
+    except (ModelProfileError, TypeError, ValueError):
+        return None
+    recorded = ModelProfileService.revision_config(profile, revision)
+    if recorded is None:
+        recorded = {
+            "provider": profile.get("provider"),
+            "base_url": endpoint,
+            "model": profile.get("model"),
+        }
     credential = service.credential(profile, recorded)
     if not credential.usable:
         return None
