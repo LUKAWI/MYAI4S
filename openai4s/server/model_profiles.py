@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import time
 import uuid
@@ -1107,7 +1108,7 @@ class ModelProfileService:
         """
         provider = str(profile.get("provider") or "").strip().lower()
         try:
-            endpoint = self.profile_endpoint(profile)
+            self.profile_endpoint(profile)
         except ModelProfileError as exc:
             return {
                 "state": "unsupported",
@@ -1172,6 +1173,10 @@ class ModelProfileService:
         ``base_url`` for a team member (`team_policy.hides_instance_endpoint`).
         """
         try:
+            revision_number = int(profile.get("revision") or 0)
+        except (TypeError, ValueError):
+            revision_number = 0
+        try:
             endpoint = self.profile_endpoint(profile)
         except ModelProfileError as exc:
             # Legacy rows may predate validation. Do not let credential or
@@ -1190,7 +1195,7 @@ class ModelProfileService:
                     "detail": str(exc),
                     "checked_endpoint": False,
                 },
-                "revision": int(profile.get("revision") or 0) or None,
+                "revision": revision_number or None,
                 "capability_receipt": None,
                 "effective_capabilities": None,
                 "fallback_profile_id": str(profile.get("fallback_profile_id") or ""),
@@ -1213,7 +1218,7 @@ class ModelProfileService:
             # The number a session binds to. Surfaced so a client can show
             # which configuration a session is pinned at, and tell "this is the
             # current one" from "this profile has moved on since".
-            "revision": int(profile.get("revision") or 0) or None,
+            "revision": revision_number or None,
             # Exact probe receipt, or a stale prior one.  Never contacts the
             # endpoint: SQLite only.  This is the *observation*: it is not the
             # request decision.
@@ -1359,6 +1364,11 @@ class ModelProfileService:
                 # instead of this entry, so choosing it is a change that re-pins.
                 revision=int(profile.get("revision") or 0),
             )
+        selected = str(default_model_id or "").strip()
+        active_id = str(self.store.get_setting("active_model_profile") or "").strip()
+        if active_id and selected == active_id and active_id not in seen_ids:
+            fallback_id = str(live) if str(live) in seen_ids else ""
+            default_model_id = fallback_id or (models[0]["id"] if models else selected)
         return {"models": {"default": models}, "default_model_id": default_model_id}
 
     def _active_live_profile(
@@ -1485,12 +1495,31 @@ class ModelProfileService:
         Returns the revision number now current.
         """
         history = profile.get("revisions")
-        if not isinstance(history, list):
+        if history is None:
             history = []
+        elif not isinstance(history, list):
+            raise ModelProfileError("invalid model revision metadata", 409)
         current = cls._configuration(profile)
-        previous = int(profile.get("revision") or 0)
+        try:
+            previous = int(profile.get("revision") or 0)
+        except (TypeError, ValueError) as exc:
+            raise ModelProfileError("invalid model revision metadata", 409) from exc
+        if previous < 0:
+            raise ModelProfileError("invalid model revision metadata", 409)
         if history:
             last = history[-1]
+            if not isinstance(last, dict):
+                raise ModelProfileError("invalid model revision metadata", 409)
+            try:
+                last_revision = int(last.get("revision") or 0)
+            except (TypeError, ValueError) as exc:
+                raise ModelProfileError("invalid model revision metadata", 409) from exc
+            if last_revision < 1:
+                raise ModelProfileError("invalid model revision metadata", 409)
+            if previous and previous != last_revision:
+                raise ModelProfileError(
+                    "current model revision is not the latest revision", 409
+                )
             if (
                 tuple(str(last.get(field) or "") for field in cls.REVISIONED_FIELDS)
                 == current
@@ -1498,8 +1527,9 @@ class ModelProfileService:
                 # Nothing that identifies the configuration changed, so this is
                 # still the same revision. Editing a name repeatedly must not
                 # produce a history of identical entries.
-                return int(last.get("revision") or 1)
-            revision = int(last.get("revision") or 0) + 1
+                profile["revision"] = last_revision
+                return last_revision
+            revision = last_revision + 1
         else:
             revision = 1
         if previous and revision != previous:
@@ -1525,8 +1555,21 @@ class ModelProfileService:
         a profile was rebuilt. Guessing the nearest revision would be the
         "silently follow latest" behaviour D2 exists to remove.
         """
-        for entry in profile.get("revisions") or []:
-            if int(entry.get("revision") or 0) == int(revision):
+        try:
+            wanted = int(revision)
+        except (TypeError, ValueError):
+            return None
+        history = profile.get("revisions")
+        if not isinstance(history, list):
+            return None
+        for entry in history:
+            if not isinstance(entry, dict):
+                continue
+            try:
+                entry_revision = int(entry.get("revision") or 0)
+            except (TypeError, ValueError):
+                continue
+            if entry_revision == wanted:
                 config = dict(entry)
                 try:
                     config["base_url"] = cls._base_url(config.get("base_url"))
@@ -1584,29 +1627,64 @@ class ModelProfileService:
             raise ModelProfileError(
                 "base_url must be an absolute http(s) URL with a valid host"
             )
-        if any(char in parts.hostname for char in "%/\\?#") or any(
-            char
-            not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._"
-            for char in parts.hostname
-        ):
-            raise ModelProfileError("base_url contains an invalid host")
-        if (
-            ".." in parts.hostname
-            or parts.hostname.startswith("-")
-            or parts.hostname.endswith("-")
-        ):
-            raise ModelProfileError("base_url contains an invalid host")
+        hostname = parts.hostname
+        try:
+            ipaddress.ip_address(hostname)
+        except ValueError:
+            labels = hostname.split(".")
+            if len(hostname) > 253 or any(
+                not label
+                or len(label) > 63
+                or label.startswith("-")
+                or label.endswith("-")
+                or any(
+                    char
+                    not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+                    for char in label
+                )
+                for label in labels
+            ):
+                raise ModelProfileError("base_url contains an invalid host")
         return text
 
     def profile_endpoint(self, profile: Mapping[str, Any]) -> str:
         """Validate both the current row and its current immutable revision."""
         endpoint = self._base_url(profile.get("base_url"))
-        if profile.get("revisions"):
+        try:
             revision = int(profile.get("revision") or 0)
-            if revision and self.revision_config(profile, revision) is None:
+        except (TypeError, ValueError) as exc:
+            raise ModelProfileError("invalid model revision metadata", 409) from exc
+        revisions = profile.get("revisions") or []
+        if not isinstance(revisions, list):
+            raise ModelProfileError("invalid model revision metadata", 409)
+        if revision:
+            recorded = self.revision_config(profile, revision)
+            if not revisions or recorded is None:
                 raise ModelProfileError(
-                    "current model revision has an invalid base_url", 409
+                    "current model revision is unavailable or invalid", 409
                 )
+            latest = revisions[-1]
+            if not isinstance(latest, dict):
+                raise ModelProfileError("invalid model revision metadata", 409)
+            try:
+                latest_revision = int(latest.get("revision") or 0)
+            except (TypeError, ValueError) as exc:
+                raise ModelProfileError("invalid model revision metadata", 409) from exc
+            if latest_revision != revision:
+                raise ModelProfileError(
+                    "current model revision is not the latest revision", 409
+                )
+            for field in self.REVISIONED_FIELDS:
+                current = (
+                    endpoint
+                    if field == "base_url"
+                    else str(profile.get(field) or "").strip()
+                )
+                sealed = str(recorded.get(field) or "").strip()
+                if current != sealed:
+                    raise ModelProfileError(
+                        "current model revision does not match the profile", 409
+                    )
         return endpoint
 
     def create(self, body: Mapping[str, Any]) -> dict[str, Any]:

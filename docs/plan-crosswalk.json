@@ -25,7 +25,7 @@
       "tests": "tests/test_model_profile_identity.py,tests/test_model_protocol_menu.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "f89245edd204c074cc38b9790ece05f7f0a0f5778062623cbfc47b0bc6b9a919"
+      "evidence_digest": "074cb5ebcb55067d6e5d490275f37aceedfca5d0fa9166bcf660abdf20210bc1"
     },
     {
       "source": "R1",
@@ -135,7 +135,7 @@
       "tests": "tests/test_model_profile_identity.py,tests/test_model_protocol_menu.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "f89245edd204c074cc38b9790ece05f7f0a0f5778062623cbfc47b0bc6b9a919"
+      "evidence_digest": "074cb5ebcb55067d6e5d490275f37aceedfca5d0fa9166bcf660abdf20210bc1"
     },
     {
       "source": "R2",
@@ -411,7 +411,7 @@
       "tests": "tests/test_model_profile_identity.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "c9c16c6f06026d8c5d96a7117dae13417c43e5d70b7f72d5d6c0f855fc9195cf"
+      "evidence_digest": "f9226aa0c62be6be41212db8855005f2be448326dbc9d4be82e5ffb9f61bc2ce"
     },
     {
       "source": "R4",
@@ -537,7 +537,7 @@
       "tests": "tests/test_model_profile_identity.py,tests/test_model_revision_binding.py,tests/test_model_binding_recovery.py,tests/test_model_catalog.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "5807528d13d5f4094311fde01bc572986d39541c6e71e71f57533c6c6f07d6be"
+      "evidence_digest": "a795d6fea4d949963157029becdae5cc7d0c4af43ad86ed40cb10881418da285"
     },
     {
       "source": "R5",
@@ -606,7 +606,7 @@
       "tests": "tests/test_artifact_scope_closure.py,tests/test_artifact_mutation_service.py,tests/test_materialisation_atomicity.py,tests/test_model_profile_identity.py,tests/test_compute_owner_and_harvest.py,tests/test_upload_scope_resolution.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "eecd381340dc48d3b1d89ef19722dac4b10c4a367964c6feaa361901e34abb39"
+      "evidence_digest": "2cc21c233ca835b15d9d727e7f350e2a8a1424a4bbe75413e5ca72c7be6ff81e"
     },
     {
       "source": "R6",
@@ -620,7 +620,7 @@
       "tests": "tests/test_model_profile_identity.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "c9c16c6f06026d8c5d96a7117dae13417c43e5d70b7f72d5d6c0f855fc9195cf"
+      "evidence_digest": "f9226aa0c62be6be41212db8855005f2be448326dbc9d4be82e5ffb9f61bc2ce"
     },
     {
       "source": "R6",
@@ -731,7 +731,7 @@
       "tests": "tests/test_model_profile_identity.py,tests/test_model_protocol_menu.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "f89245edd204c074cc38b9790ece05f7f0a0f5778062623cbfc47b0bc6b9a919"
+      "evidence_digest": "074cb5ebcb55067d6e5d490275f37aceedfca5d0fa9166bcf660abdf20210bc1"
     },
     {
       "source": "R7",
