@@ -107,6 +107,30 @@ def test_an_unknown_platform_is_refused_too_and_names_the_supported_set():
 # --------------------------------------------------------------------------
 
 
+def test_transport_import_does_not_require_sigquit():
+    """Native Windows has no SIGQUIT; importing the fail-closed guard must work."""
+    import subprocess
+    import sys
+
+    script = (
+        "import signal\n"
+        "if hasattr(signal, 'SIGQUIT'):\n"
+        "    del signal.SIGQUIT\n"
+        "from openai4s.kernel import transport\n"
+        "print(len(transport._INTERRUPT_SIGNALS))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "1"
+
+
 def test_the_kernel_refuses_before_it_spawns_a_subprocess(monkeypatch, tmp_path):
     """The load-bearing test. A refusal raised *after* Popen would pass a naive
     "does it raise" check while still having started an unsupported kernel."""
